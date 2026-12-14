@@ -1,0 +1,769 @@
+{
+  "generated_at": "2026-12-14T15:25:24+08:00",
+  "replay_days": 17,
+  "rules": [
+    {
+      "rule": "multiple_median",
+      "hits": 42,
+      "misses": 17,
+      "false_alarms": 111,
+      "recall": 0.7119
+    },
+    {
+      "rule": "lognormal_z",
+      "hits": 45,
+      "misses": 14,
+      "false_alarms": 364,
+      "recall": 0.7627
+    },
+    {
+      "rule": "mean_multiple",
+      "hits": 44,
+      "misses": 15,
+      "false_alarms": 104,
+      "recall": 0.7458
+    },
+    {
+      "rule": "bucket_ratio",
+      "hits": 46,
+      "misses": 13,
+      "false_alarms": 1105,
+      "recall": 0.7797
+    },
+    {
+      "rule": "combined",
+      "hits": 42,
+      "misses": 17,
+      "false_alarms": 110,
+      "recall": 0.7119
+    },
+    {
+      "rule": "union",
+      "hits": 42,
+      "misses": 17,
+      "false_alarms": 114,
+      "recall": 0.7119
+    }
+  ],
+  "chosen": {
+    "rule": "lognormal_z",
+    "z_threshold": 1.25,
+    "multiple_threshold": 8.0
+  },
+  "daily": [
+    {
+      "trade_date": "2026-11-20",
+      "rule": "multiple_median",
+      "hits": 3,
+      "misses": 1,
+      "false_alarms": 13
+    },
+    {
+      "trade_date": "2026-11-23",
+      "rule": "multiple_median",
+      "hits": 3,
+      "misses": 1,
+      "false_alarms": 0
+    },
+    {
+      "trade_date": "2026-11-24",
+      "rule": "multiple_median",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 2
+    },
+    {
+      "trade_date": "2026-11-25",
+      "rule": "multiple_median",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 7
+    },
+    {
+      "trade_date": "2026-11-26",
+      "rule": "multiple_median",
+      "hits": 3,
+      "misses": 0,
+      "false_alarms": 4
+    },
+    {
+      "trade_date": "2026-11-27",
+      "rule": "multiple_median",
+      "hits": 6,
+      "misses": 3,
+      "false_alarms": 23
+    },
+    {
+      "trade_date": "2026-11-30",
+      "rule": "multiple_median",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-01",
+      "rule": "multiple_median",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-02",
+      "rule": "multiple_median",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 8
+    },
+    {
+      "trade_date": "2026-12-03",
+      "rule": "multiple_median",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 7
+    },
+    {
+      "trade_date": "2026-12-04",
+      "rule": "multiple_median",
+      "hits": 4,
+      "misses": 2,
+      "false_alarms": 14
+    },
+    {
+      "trade_date": "2026-12-07",
+      "rule": "multiple_median",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 12
+    },
+    {
+      "trade_date": "2026-12-08",
+      "rule": "multiple_median",
+      "hits": 1,
+      "misses": 2,
+      "false_alarms": 6
+    },
+    {
+      "trade_date": "2026-12-09",
+      "rule": "multiple_median",
+      "hits": 1,
+      "misses": 2,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-10",
+      "rule": "multiple_median",
+      "hits": 2,
+      "misses": 3,
+      "false_alarms": 1
+    },
+    {
+      "trade_date": "2026-12-11",
+      "rule": "multiple_median",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 5
+    },
+    {
+      "trade_date": "2026-12-14",
+      "rule": "multiple_median",
+      "hits": 0,
+      "misses": 1,
+      "false_alarms": 0
+    },
+    {
+      "trade_date": "2026-11-20",
+      "rule": "lognormal_z",
+      "hits": 2,
+      "misses": 2,
+      "false_alarms": 21
+    },
+    {
+      "trade_date": "2026-11-23",
+      "rule": "lognormal_z",
+      "hits": 3,
+      "misses": 1,
+      "false_alarms": 28
+    },
+    {
+      "trade_date": "2026-11-24",
+      "rule": "lognormal_z",
+      "hits": 0,
+      "misses": 2,
+      "false_alarms": 26
+    },
+    {
+      "trade_date": "2026-11-25",
+      "rule": "lognormal_z",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 16
+    },
+    {
+      "trade_date": "2026-11-26",
+      "rule": "lognormal_z",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 14
+    },
+    {
+      "trade_date": "2026-11-27",
+      "rule": "lognormal_z",
+      "hits": 8,
+      "misses": 1,
+      "false_alarms": 87
+    },
+    {
+      "trade_date": "2026-11-30",
+      "rule": "lognormal_z",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 51
+    },
+    {
+      "trade_date": "2026-12-01",
+      "rule": "lognormal_z",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 8
+    },
+    {
+      "trade_date": "2026-12-02",
+      "rule": "lognormal_z",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 7
+    },
+    {
+      "trade_date": "2026-12-03",
+      "rule": "lognormal_z",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 6
+    },
+    {
+      "trade_date": "2026-12-04",
+      "rule": "lognormal_z",
+      "hits": 5,
+      "misses": 1,
+      "false_alarms": 30
+    },
+    {
+      "trade_date": "2026-12-07",
+      "rule": "lognormal_z",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 11
+    },
+    {
+      "trade_date": "2026-12-08",
+      "rule": "lognormal_z",
+      "hits": 1,
+      "misses": 2,
+      "false_alarms": 5
+    },
+    {
+      "trade_date": "2026-12-09",
+      "rule": "lognormal_z",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 14
+    },
+    {
+      "trade_date": "2026-12-10",
+      "rule": "lognormal_z",
+      "hits": 4,
+      "misses": 1,
+      "false_alarms": 17
+    },
+    {
+      "trade_date": "2026-12-11",
+      "rule": "lognormal_z",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 18
+    },
+    {
+      "trade_date": "2026-12-14",
+      "rule": "lognormal_z",
+      "hits": 1,
+      "misses": 0,
+      "false_alarms": 5
+    },
+    {
+      "trade_date": "2026-11-20",
+      "rule": "mean_multiple",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 19
+    },
+    {
+      "trade_date": "2026-11-23",
+      "rule": "mean_multiple",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 1
+    },
+    {
+      "trade_date": "2026-11-24",
+      "rule": "mean_multiple",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 4
+    },
+    {
+      "trade_date": "2026-11-25",
+      "rule": "mean_multiple",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 11
+    },
+    {
+      "trade_date": "2026-11-26",
+      "rule": "mean_multiple",
+      "hits": 3,
+      "misses": 0,
+      "false_alarms": 9
+    },
+    {
+      "trade_date": "2026-11-27",
+      "rule": "mean_multiple",
+      "hits": 6,
+      "misses": 3,
+      "false_alarms": 6
+    },
+    {
+      "trade_date": "2026-11-30",
+      "rule": "mean_multiple",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 0
+    },
+    {
+      "trade_date": "2026-12-01",
+      "rule": "mean_multiple",
+      "hits": 3,
+      "misses": 0,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-02",
+      "rule": "mean_multiple",
+      "hits": 3,
+      "misses": 1,
+      "false_alarms": 11
+    },
+    {
+      "trade_date": "2026-12-03",
+      "rule": "mean_multiple",
+      "hits": 0,
+      "misses": 2,
+      "false_alarms": 1
+    },
+    {
+      "trade_date": "2026-12-04",
+      "rule": "mean_multiple",
+      "hits": 4,
+      "misses": 2,
+      "false_alarms": 15
+    },
+    {
+      "trade_date": "2026-12-07",
+      "rule": "mean_multiple",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 12
+    },
+    {
+      "trade_date": "2026-12-08",
+      "rule": "mean_multiple",
+      "hits": 1,
+      "misses": 2,
+      "false_alarms": 2
+    },
+    {
+      "trade_date": "2026-12-09",
+      "rule": "mean_multiple",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 2
+    },
+    {
+      "trade_date": "2026-12-10",
+      "rule": "mean_multiple",
+      "hits": 3,
+      "misses": 2,
+      "false_alarms": 1
+    },
+    {
+      "trade_date": "2026-12-11",
+      "rule": "mean_multiple",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 5
+    },
+    {
+      "trade_date": "2026-12-14",
+      "rule": "mean_multiple",
+      "hits": 0,
+      "misses": 1,
+      "false_alarms": 2
+    },
+    {
+      "trade_date": "2026-11-20",
+      "rule": "bucket_ratio",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 81
+    },
+    {
+      "trade_date": "2026-11-23",
+      "rule": "bucket_ratio",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 60
+    },
+    {
+      "trade_date": "2026-11-24",
+      "rule": "bucket_ratio",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 62
+    },
+    {
+      "trade_date": "2026-11-25",
+      "rule": "bucket_ratio",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 74
+    },
+    {
+      "trade_date": "2026-11-26",
+      "rule": "bucket_ratio",
+      "hits": 3,
+      "misses": 0,
+      "false_alarms": 74
+    },
+    {
+      "trade_date": "2026-11-27",
+      "rule": "bucket_ratio",
+      "hits": 5,
+      "misses": 4,
+      "false_alarms": 53
+    },
+    {
+      "trade_date": "2026-11-30",
+      "rule": "bucket_ratio",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 46
+    },
+    {
+      "trade_date": "2026-12-01",
+      "rule": "bucket_ratio",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 56
+    },
+    {
+      "trade_date": "2026-12-02",
+      "rule": "bucket_ratio",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 66
+    },
+    {
+      "trade_date": "2026-12-03",
+      "rule": "bucket_ratio",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 70
+    },
+    {
+      "trade_date": "2026-12-04",
+      "rule": "bucket_ratio",
+      "hits": 6,
+      "misses": 0,
+      "false_alarms": 79
+    },
+    {
+      "trade_date": "2026-12-07",
+      "rule": "bucket_ratio",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 67
+    },
+    {
+      "trade_date": "2026-12-08",
+      "rule": "bucket_ratio",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 69
+    },
+    {
+      "trade_date": "2026-12-09",
+      "rule": "bucket_ratio",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 60
+    },
+    {
+      "trade_date": "2026-12-10",
+      "rule": "bucket_ratio",
+      "hits": 4,
+      "misses": 1,
+      "false_alarms": 62
+    },
+    {
+      "trade_date": "2026-12-11",
+      "rule": "bucket_ratio",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 66
+    },
+    {
+      "trade_date": "2026-12-14",
+      "rule": "bucket_ratio",
+      "hits": 1,
+      "misses": 0,
+      "false_alarms": 60
+    },
+    {
+      "trade_date": "2026-11-20",
+      "rule": "combined",
+      "hits": 3,
+      "misses": 1,
+      "false_alarms": 13
+    },
+    {
+      "trade_date": "2026-11-23",
+      "rule": "combined",
+      "hits": 3,
+      "misses": 1,
+      "false_alarms": 0
+    },
+    {
+      "trade_date": "2026-11-24",
+      "rule": "combined",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 2
+    },
+    {
+      "trade_date": "2026-11-25",
+      "rule": "combined",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 7
+    },
+    {
+      "trade_date": "2026-11-26",
+      "rule": "combined",
+      "hits": 3,
+      "misses": 0,
+      "false_alarms": 4
+    },
+    {
+      "trade_date": "2026-11-27",
+      "rule": "combined",
+      "hits": 6,
+      "misses": 3,
+      "false_alarms": 23
+    },
+    {
+      "trade_date": "2026-11-30",
+      "rule": "combined",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-01",
+      "rule": "combined",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-02",
+      "rule": "combined",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 8
+    },
+    {
+      "trade_date": "2026-12-03",
+      "rule": "combined",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 7
+    },
+    {
+      "trade_date": "2026-12-04",
+      "rule": "combined",
+      "hits": 4,
+      "misses": 2,
+      "false_alarms": 13
+    },
+    {
+      "trade_date": "2026-12-07",
+      "rule": "combined",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 12
+    },
+    {
+      "trade_date": "2026-12-08",
+      "rule": "combined",
+      "hits": 1,
+      "misses": 2,
+      "false_alarms": 6
+    },
+    {
+      "trade_date": "2026-12-09",
+      "rule": "combined",
+      "hits": 1,
+      "misses": 2,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-10",
+      "rule": "combined",
+      "hits": 2,
+      "misses": 3,
+      "false_alarms": 1
+    },
+    {
+      "trade_date": "2026-12-11",
+      "rule": "combined",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 5
+    },
+    {
+      "trade_date": "2026-12-14",
+      "rule": "combined",
+      "hits": 0,
+      "misses": 1,
+      "false_alarms": 0
+    },
+    {
+      "trade_date": "2026-11-20",
+      "rule": "union",
+      "hits": 3,
+      "misses": 1,
+      "false_alarms": 13
+    },
+    {
+      "trade_date": "2026-11-23",
+      "rule": "union",
+      "hits": 3,
+      "misses": 1,
+      "false_alarms": 2
+    },
+    {
+      "trade_date": "2026-11-24",
+      "rule": "union",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-11-25",
+      "rule": "union",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 7
+    },
+    {
+      "trade_date": "2026-11-26",
+      "rule": "union",
+      "hits": 3,
+      "misses": 0,
+      "false_alarms": 4
+    },
+    {
+      "trade_date": "2026-11-27",
+      "rule": "union",
+      "hits": 6,
+      "misses": 3,
+      "false_alarms": 23
+    },
+    {
+      "trade_date": "2026-11-30",
+      "rule": "union",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-01",
+      "rule": "union",
+      "hits": 2,
+      "misses": 1,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-02",
+      "rule": "union",
+      "hits": 4,
+      "misses": 0,
+      "false_alarms": 8
+    },
+    {
+      "trade_date": "2026-12-03",
+      "rule": "union",
+      "hits": 1,
+      "misses": 1,
+      "false_alarms": 7
+    },
+    {
+      "trade_date": "2026-12-04",
+      "rule": "union",
+      "hits": 4,
+      "misses": 2,
+      "false_alarms": 14
+    },
+    {
+      "trade_date": "2026-12-07",
+      "rule": "union",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 12
+    },
+    {
+      "trade_date": "2026-12-08",
+      "rule": "union",
+      "hits": 1,
+      "misses": 2,
+      "false_alarms": 6
+    },
+    {
+      "trade_date": "2026-12-09",
+      "rule": "union",
+      "hits": 1,
+      "misses": 2,
+      "false_alarms": 3
+    },
+    {
+      "trade_date": "2026-12-10",
+      "rule": "union",
+      "hits": 2,
+      "misses": 3,
+      "false_alarms": 1
+    },
+    {
+      "trade_date": "2026-12-11",
+      "rule": "union",
+      "hits": 2,
+      "misses": 0,
+      "false_alarms": 5
+    },
+    {
+      "trade_date": "2026-12-14",
+      "rule": "union",
+      "hits": 0,
+      "misses": 1,
+      "false_alarms": 0
+    }
+  ]
+}

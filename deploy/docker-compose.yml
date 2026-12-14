@@ -1,0 +1,59 @@
+# 一键部署：app（看板）+ collector（定时采集）+ caddy（HTTPS + 口令）
+# 首次使用前请先创建 deploy/.env（参照 deploy/.env.example）并生成口令哈希。
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: ntd-app
+    restart: unless-stopped
+    volumes:
+      - ../data:/app/data
+    expose:
+      - "8770"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8770/api/meta',timeout=10)"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 20s
+
+  # 盘中每 5 分钟重新采集一次；采集失败会保留旧库，不会把页面打空
+  collector:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: ntd-collector
+    restart: unless-stopped
+    volumes:
+      - ../data:/app/data
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          python -m ingest.build_db || echo "[collector] build failed, keep old db"
+          sleep 300
+        done
+
+  caddy:
+    image: caddy:2.8
+    container_name: ntd-caddy
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      # 站点地址：有域名写域名；境内未备案可写 ":8443" 并自行映射端口
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:-viewer}
+      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?请先在 deploy/.env 里填 BASIC_AUTH_HASH}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

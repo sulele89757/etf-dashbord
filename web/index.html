@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>国家队 ETF 资金监测看板</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1014'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23F5D06F'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+
+<header class="topbar" id="topbar">
+  <div class="topbar-main">
+    <div class="brand">
+      <span class="pulse" id="pulse" aria-hidden="true"></span>
+      <h1>国家队 ETF 资金监测看板</h1>
+      <span class="badge badge-live" id="modeBadge">LIVE</span>
+      <span class="brand-sub" id="modeSub"></span>
+    </div>
+    <div class="topbar-facts" id="topbarFacts">
+      <div class="fact"><span class="fact-k">交易日</span><span class="fact-v" id="factDate">—</span></div>
+      <div class="fact"><span class="fact-k">市场状态</span><span class="fact-v" id="factState">—</span></div>
+      <div class="fact"><span class="fact-k">核心池</span><span class="fact-v" id="factCore">—</span></div>
+      <div class="fact"><span class="fact-k">今日成交额</span><span class="fact-v fact-hl" id="factTotal">—</span></div>
+      <div class="fact"><span class="fact-k">对 20 日均额</span><span class="fact-v fact-hl" id="factRatio">—</span></div>
+      <div class="fact fact-time"><span class="fact-k">数据时间</span><span class="fact-v" id="factGen">—</span></div>
+    </div>
+    <div class="topbar-tools">
+      <button type="button" class="btn-theme" id="themeToggle" title="切换深浅色主题">
+        <span id="themeLabel">跟随系统</span>
+      </button>
+    </div>
+  </div>
+  <p class="conclusion" id="conclusion">正在加载接口数据…</p>
+</header>
+
+<main class="wrap">
+
+  <section class="review hidden" id="reviewBlock">
+    <div class="review-card">
+      <div class="review-head">
+        <div class="review-lead">
+          <div class="review-tag" id="reviewTag">收盘复盘</div>
+          <h2 class="review-headline" id="reviewHeadline">—</h2>
+          <p class="review-reason" id="reviewReason"></p>
+        </div>
+        <div class="review-ratio">
+          <div class="review-ratio-k">今日成交额 / 20 日均额</div>
+          <div class="review-ratio-v"><span id="reviewRatio">—</span><i>×</i></div>
+          <div class="review-ratio-s" id="reviewRatioSub"></div>
+        </div>
+      </div>
+      <div class="review-metrics" id="reviewMetrics"></div>
+      <div class="review-highlights" id="reviewHighlights">
+        <div class="review-hl-h">今日亮点</div>
+        <ol class="review-hl-list" id="reviewHlList"></ol>
+      </div>
+    </div>
+    <div class="review-next" id="reviewNextBox">
+      <div class="review-next-h">明日验证条件</div>
+      <ol class="review-next-list" id="reviewNext"></ol>
+    </div>
+  </section>
+
+  <section class="panel" id="sec-overview">
+    <div class="panel-head">
+      <h2><span class="no">01</span>盘中总览</h2>
+      <div class="panel-meta" id="overviewMeta"></div>
+    </div>
+    <div class="panel-body">
+      <div class="grid-main">
+        <figure class="chart-card col-2">
+          <figcaption>
+            <span>核心池 1 分钟成交额 / 上证综指分时</span>
+            <em>柱 · 亿元（左轴） 线 · 点（右轴）</em>
+          </figcaption>
+          <div class="chart chart-lg" id="chartOverview"></div>
+        </figure>
+        <figure class="chart-card">
+          <figcaption>
+            <span>累计成交额 · 同时点对比</span>
+            <em>亿元</em>
+          </figcaption>
+          <div class="chart chart-lg" id="chartCumulative"></div>
+        </figure>
+      </div>
+      <div class="grid-two">
+        <figure class="chart-card">
+          <figcaption>
+            <span>15 分钟桶 · 放量日 vs 常态日 平均成交额</span>
+            <em>亿元 / 3×5 分钟合计</em>
+          </figcaption>
+          <div class="chart chart-md" id="chartCompareAmount"></div>
+        </figure>
+        <figure class="chart-card">
+          <figcaption>
+            <span>15 分钟桶 · 放量日 vs 常态日 指数涨跌</span>
+            <em>% / 3×5 分钟合计</em>
+          </figcaption>
+          <div class="chart chart-md" id="chartComparePct"></div>
+        </figure>
+      </div>
+      <p class="samples" id="compareSamples"></p>
+    </div>
+    <p class="note" id="note-overview"></p>
+  </section>
+
+  <section class="panel" id="sec-cards">
+    <div class="panel-head">
+      <h2><span class="no">02</span>分指数异动</h2>
+      <div class="panel-meta" id="cardsMeta"></div>
+    </div>
+    <div class="panel-body">
+      <div class="cards" id="cards"></div>
+      <p class="footnote" id="cardsFootnote"></p>
+      <figure class="chart-card chart-detail">
+        <figcaption>
+          <span id="detailTitle">指数明细</span>
+          <em>柱 · 1 分钟成交额（亿元） 线 · 5 分钟桶成交额 / 指数分时（点）</em>
+        </figcaption>
+        <div class="chart chart-lg" id="chartIndex"></div>
+      </figure>
+    </div>
+    <p class="note" id="note-cards"></p>
+  </section>
+
+  <section class="panel" id="sec-topup">
+    <div class="panel-head">
+      <h2><span class="no">03</span>托底信号</h2>
+      <div class="panel-meta" id="topupMeta"></div>
+    </div>
+    <div class="panel-body">
+      <div class="warn hidden" id="trustWarn"></div>
+      <div class="statline" id="topupStats"></div>
+      <figure class="chart-card">
+        <figcaption>
+          <span>日度净申赎</span>
+          <em>亿元 · 红正绿负 · 描边为托底日 · 虚线为门槛</em>
+        </figcaption>
+        <div class="chart chart-md" id="chartTopup"></div>
+      </figure>
+      <p class="samples" id="topupBridged"></p>
+      <div class="table-wrap">
+        <table class="data-table" id="topupTable">
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+    <p class="note" id="note-topup"></p>
+  </section>
+
+  <section class="panel" id="sec-daily">
+    <div class="panel-head">
+      <h2><span class="no">04</span>日度资金全景</h2>
+      <div class="panel-meta" id="dailyMeta"></div>
+    </div>
+    <div class="panel-body">
+      <figure class="chart-card">
+        <figcaption>
+          <span>核心池成交额 / 上证综指</span>
+          <em id="dailyUnit">柱 · 亿元（左轴） 线 · 点（右轴） · 滚轮缩放</em>
+        </figcaption>
+        <div class="chart chart-lg" id="chartDaily"></div>
+      </figure>
+      <p class="note note-inline" id="note-daily"></p>
+      <div class="matrix-head">
+        <span class="matrix-title">按跟踪指数拆分的逐日净申赎</span>
+        <span class="matrix-sub" id="matrixSub"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="matrix-table" id="matrixTable">
+          <thead></thead>
+          <tbody></tbody>
+          <tfoot></tfoot>
+        </table>
+      </div>
+      <div class="warn hidden" id="matrixWarn"></div>
+      <p class="note note-inline" id="note-categories"></p>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <p class="disclaimer" id="disclaimer"></p>
+  <p class="sources" id="sources"></p>
+</footer>
+
+<script src="/static/vendor/echarts.min.js"></script>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

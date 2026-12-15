@@ -56,6 +56,10 @@
 
 ### 修复
 
+- 修复加载/自动刷新瞬间标题栏闪出「/api/overview 接口不可用，成交额与倍数暂缺」：
+  `renderStatus` 原先在总览数据尚未返回（`state.overview` 为 null）时就按失败分支渲染；
+  现在区分「加载中」与「确认失败」（新增 `overviewFailed`），且自动刷新期间的偶发请求失败
+  保留上一次成功数据、不再把区块标成降级。
 - 修复头部徽标在「LIVE」与「盘中快照」之间来回闪：删掉静态 HTML 里的 LIVE 占位与 `state.review`
   未就绪时的 LIVE 兜底，改由 `/api/meta` 的 `mode_label` 一处给出（盘中快照 / 午间休市 / 盘前 / 收盘复盘），
   `/api/review` 与 `/api/meta` 共用 `mode_label_now()`。

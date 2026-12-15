@@ -17,6 +17,7 @@ const state = {
 
 const charts = new Map();
 const failed = new Set();
+let overviewFailed = false;
 const THEME_KEY = 'ntd-theme';
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 const NF = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -263,7 +264,7 @@ function renderStatus() {
       '今日核心池成交额 <b>' + n2(s.today_total) + ' 亿</b>，为 20 日均额的 <b>' +
       num(s.ratio_vs_avg20, 2) + ' 倍</b>（上一交易日 ' + n2(s.prev_day_total) +
       ' 亿，20 日基准 ' + n2(s.avg20_total) + ' 亿，基准 ' + (s.baseline_days || 20) + ' 日）。';
-  } else {
+  } else if (overviewFailed) {
     factTotal.textContent = '—';
     factRatio.textContent = '—';
     if (m) conclusion.textContent = '总览接口 /api/overview 不可用，成交额与倍数暂缺。';
@@ -1580,8 +1581,13 @@ async function refreshData() {
       loadCategories()
     ]);
     if (state.selected) {
+      const prevSeries = state.series;
       state.series = null;
       await loadSeries(state.selected);
+      if (!state.series && prevSeries) {
+        state.series = prevSeries;
+        renderIndexChart();
+      }
     }
     renderFooter();
     renderNotes();
@@ -1609,6 +1615,7 @@ async function loadMeta() {
   try {
     state.meta = await getJSON('/api/meta');
   } catch (err) {
+    if (refreshBusy && state.meta) return;
     state.meta = null;
     const badge = document.getElementById('modeBadge');
     badge.textContent = 'offline';
@@ -1620,9 +1627,12 @@ async function loadMeta() {
 async function loadOverview() {
   try {
     state.overview = await getJSON('/api/overview');
+    overviewFailed = false;
     renderStatus();
     renderOverview();
   } catch (err) {
+    overviewFailed = true;
+    if (refreshBusy && state.overview) return;
     failSection('sec-overview', '/api/overview 请求失败（' + err.message + '），盘中总览无法渲染。');
   }
 }
@@ -1632,6 +1642,7 @@ async function loadCompare() {
     state.compare = await getJSON('/api/session-compare');
     renderCompare();
   } catch (err) {
+    if (refreshBusy) return;
     const box = document.getElementById('compareSamples');
     if (box) box.textContent = '分桶对照接口 /api/session-compare 不可用（' + err.message + '），主图仍可用。';
     const ids = ['chartCompareAmount', 'chartComparePct'];
@@ -1647,6 +1658,7 @@ async function loadIndices() {
     state.indices = await getJSON('/api/indices');
     renderCards();
   } catch (err) {
+    if (refreshBusy) return;
     failSection('sec-cards', '/api/indices 请求失败（' + err.message + '），分指数异动无法渲染。');
   }
 }
@@ -1656,6 +1668,7 @@ async function loadTopup() {
     state.topup = await getJSON('/api/topup');
     renderTopup();
   } catch (err) {
+    if (refreshBusy) return;
     failSection('sec-topup', '/api/topup 请求失败（' + err.message + '），托底信号无法渲染。');
   }
 }
@@ -1665,6 +1678,7 @@ async function loadDaily() {
     state.daily = await getJSON('/api/daily');
     renderDaily();
   } catch (err) {
+    if (refreshBusy) return;
     failSection('sec-daily', '/api/daily 请求失败（' + err.message + '），日度资金全景无法渲染。');
   }
 }
@@ -1673,6 +1687,7 @@ async function loadReview() {
   try {
     state.review = await getJSON('/api/review');
   } catch (err) {
+    if (refreshBusy && state.review) return;
     state.review = null;
   }
   renderReview();
@@ -1684,6 +1699,7 @@ async function loadCategories() {
     state.categories = await getJSON('/api/categories');
     renderMatrix();
   } catch (err) {
+    if (refreshBusy) return;
     const sub = document.getElementById('matrixSub');
     if (sub) sub.textContent = '分类矩阵接口 /api/categories 不可用';
     const table = document.getElementById('matrixTable');

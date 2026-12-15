@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
 from datetime import datetime
 from statistics import median
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -26,6 +28,8 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from quant import anomaly  # noqa: E402
+from ingest import watchlist as watchlist_mod  # noqa: E402
+from ingest.source_tencent import fetch_snapshot  # noqa: E402
 from server.db import DB_PATH, connect  # noqa: E402
 
 WEB_DIR = os.path.join(ROOT, "web")
@@ -272,8 +276,9 @@ def share_trust(days: list[str]) -> dict:
     today, prev = days[-1], days[-2]
     marks = ",".join("?" * len(days))
     rows = db().execute(
-        f"SELECT ts_code, trade_date, share_fen FROM etf_share "
-        f"WHERE trade_date IN ({marks})",
+        f"SELECT s.ts_code AS ts_code, s.trade_date AS trade_date, s.share_fen AS share_fen "
+        f"FROM etf_share s JOIN etf_basic b ON b.ts_code = s.ts_code "
+        f"WHERE s.trade_date IN ({marks})",
         tuple(days),
     ).fetchall()
     table: dict[str, dict[str, float]] = {}
@@ -560,6 +565,7 @@ def api_indices(date: str | None = None):
             day_amount_yi = to_yi(sum(buckets_today.values()))
             net_buy_ratio = (round(net_buy / day_amount_yi, 4)
                              if net_buy is not None and day_amount_yi > 0 else None)
+            net_flow, net_flow_status = index_net_flow_detail(codes)
             cards.append({
                 "index_code": index_code_of(index_name),
                 "index_name": index_name,
@@ -580,7 +586,8 @@ def api_indices(date: str | None = None):
                 "alert_count": state["alert_count"],
                 "max_multiple": state["max_multiple"],
                 "max_z": state["max_z"],
-                "latest_net_flow": index_net_flow(codes, day),
+                "latest_net_flow": net_flow,
+                "net_flow_status": net_flow_status,
             })
         return {"trade_date": day, "cards": cards}
     return cached(f"indices:{day}", build)
@@ -617,36 +624,46 @@ def active_net_buy(codes: list[str]) -> float | None:
     return to_yi((outer - inner) / (outer + inner) * amount)
 
 
-def index_net_flow(codes: list[str], day: str) -> float | None:
-    """按份额快照估算的最近一次净申赎（亿元）；份额源不可信时返回 None。"""
-    row = db().execute("SELECT MAX(trade_date) AS d FROM etf_share").fetchone()
-    latest = row["d"] if row is not None else None
-    if not latest:
-        return None
+def index_net_flow_detail(codes: list[str]) -> tuple[float | None, str]:
+    """按份额快照估算该指数最近一次净申赎（亿元），并给出状态。
+
+    状态：ok / stale（份额源未日更）/ insufficient（有标的还没有两日快照，例如新加入的 ETF）/
+    none（完全没有份额数据）。只要该指数下任一标的数据不全就返回 None + insufficient，
+    避免用一个「少算几只」的合计冒充完整净申赎。
+    """
     dates = db().execute(
         "SELECT DISTINCT trade_date FROM etf_share ORDER BY trade_date DESC LIMIT 2"
     ).fetchall()
     if len(dates) < 2:
-        return None
+        return None, "none"
     today, prev = dates[0]["trade_date"], dates[1]["trade_date"]
     flags = share_trust([prev, today])["markets"]
-    # 按该指数实际覆盖的市场判断：只看沪市会把深市 stale 的情况漏掉
     markets = {"sh" if code.startswith("5") else "sz" for code in codes}
     if any(flags.get(market) == "stale" for market in markets):
-        return None
+        return None, "stale"
     marks = ",".join("?" * len(codes))
     rows = db().execute(
-        f"SELECT a.ts_code, a.share_fen AS cur, b.share_fen AS old, "
-        f"(SELECT close FROM etf_daily d WHERE d.ts_code = a.ts_code AND d.trade_date <= ? "
-        f" ORDER BY d.trade_date DESC LIMIT 1) AS close "
-        f"FROM etf_share a JOIN etf_share b ON a.ts_code = b.ts_code "
-        f"WHERE a.trade_date = ? AND b.trade_date = ? AND a.ts_code IN ({marks})",
-        (today, today, prev, *codes),
+        f"SELECT ts_code, trade_date, share_fen FROM etf_share "
+        f"WHERE trade_date IN (?, ?) AND ts_code IN ({marks})",
+        (today, prev, *codes),
     ).fetchall()
-    total = 0.0
+    series: dict[str, dict[str, float]] = {}
     for row in rows:
-        total += (row["cur"] - row["old"]) * (row["close"] or 0)
-    return to_yi(total)
+        series.setdefault(row["ts_code"], {})[row["trade_date"]] = row["share_fen"]
+    missing = [c for c in codes if today not in series.get(c, {}) or prev not in series.get(c, {})]
+    if missing:
+        return None, "insufficient"
+    closes = {
+        r["ts_code"]: r["close"]
+        for r in db().execute(
+            f"SELECT ts_code, close FROM etf_daily WHERE trade_date = ? AND ts_code IN ({marks})",
+            (today, *codes),
+        ).fetchall()
+    }
+    total = 0.0
+    for code in codes:
+        total += (series[code][today] - series[code][prev]) * (closes.get(code) or 0)
+    return to_yi(total), "ok"
 
 
 @app.get("/api/series/{index_code}")
@@ -783,9 +800,25 @@ def api_topup():
                     "aum": to_yi(etf["aum_yuan"] or 0),
                 })
             products.sort(key=lambda p: -abs(p["net_flow"]))
+        # 份额覆盖度：新加入的 ETF 还没有历史份额快照时明确列出，不把「少了它」的合计当好数
+        covered: list[str] = []
+        missing_share: list[str] = []
+        if len(dates) >= 2:
+            for etf in core:
+                code = etf["ts_code"]
+                ready = (shares.get(code, {}).get(dates[-1]) is not None
+                         and shares.get(code, {}).get(dates[-2]) is not None)
+                (covered if ready else missing_share).append(code)
+        else:
+            missing_share = [etf["ts_code"] for etf in core]
         return {
             "threshold": threshold,
-            "scope": "core_20",
+            "scope": f"core_{len(core)}",
+            "share_coverage": {
+                "total": len(core),
+                "covered": len(covered),
+                "missing": missing_share,
+            },
             "sample_count": sum(1 for d in days if d["is_topup"]),
             "excluded_periods": excluded_periods,
             # 净申赎用收盘价近似净值：ETF 折溢价通常 <0.5%，但口径上必须写明
@@ -1059,6 +1092,163 @@ def api_review(date: str | None = None):
             "next_day": next_day,
         }
     return cached(f"review:{day}", build)
+
+
+# ---------- 自选管理（watchlist）：配置在 config/watchlist.json，面板写入后后台重新采集 ----------
+
+_rebuild_lock = threading.Lock()
+_rebuild_state: dict = {"running": False, "started_at": None, "finished_at": None,
+                        "ok": None, "message": ""}
+
+
+def _iso_now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _run_rebuild() -> None:
+    """后台线程：避开可能正在进行的采集（文件锁），再执行 build_db 并记录结果。"""
+    try:
+        for _ in range(60):
+            if not os.path.exists(DB_PATH + ".lock"):
+                break
+            time.sleep(2)
+        proc = subprocess.run(
+            [sys.executable, "-m", "ingest.build_db"], cwd=ROOT, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=300,
+        )
+        if proc.returncode == 0:
+            tail = [ln for ln in (proc.stdout or "").strip().splitlines() if ln.strip()][-2:]
+            msg = ("新名单已生效：" + " / ".join(tail)) if tail else "新名单已生效"
+            ok = True
+        else:
+            raw = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
+            msg = "采集失败（已保留旧数据）：" + (" / ".join(raw[-3:]) if raw else "未知错误")
+            ok = False
+    except Exception as exc:  # noqa: BLE001
+        ok, msg = False, f"采集异常：{exc}"
+    with _rebuild_lock:
+        _rebuild_state.update(running=False, finished_at=_iso_now(), ok=ok, message=msg)
+
+
+def _start_rebuild() -> bool:
+    with _rebuild_lock:
+        if _rebuild_state["running"]:
+            return False
+        _rebuild_state.update(running=True, started_at=_iso_now(), finished_at=None,
+                              ok=None, message="正在按新名单重新采集（约 45–60 秒）…")
+    threading.Thread(target=_run_rebuild, daemon=True).start()
+    return True
+
+
+@app.get("/api/watchlist")
+def api_watchlist(default: int = 0):
+    """当前自选名单（default=1 返回默认名单，供面板「恢复默认」）。"""
+    try:
+        raw = watchlist_mod.default_items() if default else watchlist_mod.read_config_items()
+        items = watchlist_mod.validate_items(raw)
+    except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=500, detail=f"自选名单读取失败：{exc}")
+    pool = watchlist_mod.load_huijin_pool()
+    built = {r["ts_code"]: r for r in etf_rows()}
+    out = []
+    for it in items:
+        hit = pool.get(it["code"])
+        row = built.get(it["code"])
+        out.append({
+            "code": it["code"], "name": (row["name"] if row else None) or it["name"],
+            "index": it["index"], "index_code": it["index_code"], "group": it["group"],
+            "huijin_yi": hit.get("huijin_yi") if hit else None,
+            "aum": to_yi(row["aum_yuan"] or 0) if row else None,
+            "building": row is not None,
+        })
+    updated = None
+    if not default and os.path.exists(watchlist_mod.CONFIG_PATH):
+        try:
+            with open(watchlist_mod.CONFIG_PATH, "r", encoding="utf-8") as fh:
+                updated = json.load(fh).get("updated_at")
+        except (OSError, ValueError):
+            updated = None
+    return {
+        "items": out,
+        "indexes": [{"name": n, "code": c} for n, c in sorted(watchlist_mod.INDEX_MAP.items())],
+        "updated_at": updated,
+        "core_count": sum(1 for it in items if it["group"] == "core"),
+        "watch_count": sum(1 for it in items if it["group"] == "watch"),
+        "source": "default" if default else "config",
+    }
+
+
+@app.get("/api/watchlist/lookup")
+def api_watchlist_lookup(code: str):
+    """按代码查名称 / 规模，并猜测跟踪指数（面板添加时预览用）。"""
+    code = code.strip()
+    if not re.fullmatch(r"\d{6}", code):
+        raise HTTPException(status_code=400, detail="代码需要 6 位数字")
+    tcode = watchlist_mod.tcode_of(code)
+    try:
+        snap = fetch_snapshot([tcode])
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"行情接口不可用，稍后再试：{exc}")
+    quote = snap.get(tcode)
+    if not quote:
+        raise HTTPException(status_code=404, detail=f"取不到 {code} 的行情，请确认是沪深上市的 ETF")
+    name = quote.get("name") or code
+    guess = ""
+    for keyword, index_name in (
+        ("沪深300", "沪深300"), ("中证A500", "中证A500"), ("A500", "中证A500"),
+        ("上证50", "上证50"), ("中证500", "中证500"), ("中证1000", "中证1000"),
+        ("科创100", "科创100"), ("科创50", "科创50"), ("创业板50", "创业板50"),
+        ("创业板", "创业板指"), ("中证2000", "中证2000"), ("上证180", "上证180"),
+        ("深证100", "深证100"), ("中证800", "中证800"),
+    ):
+        if keyword in name:
+            guess = index_name
+            break
+    return {"code": code, "tcode": tcode, "name": name, "index_guess": guess,
+            "aum": to_yi((quote.get("market_cap_yi") or 0) * 1e8)}
+
+
+@app.post("/api/watchlist")
+def api_watchlist_save(payload: dict = Body(...)):
+    """保存自选名单：结构校验 → 行情核对代码与名称 → 原子写 config → 后台重新采集。"""
+    items = payload.get("items")
+    if not isinstance(items, list):
+        raise HTTPException(status_code=400, detail="items 需要是数组")
+    try:
+        norm = watchlist_mod.validate_items(items)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    by_index: dict[str, str] = {}
+    for it in norm:
+        prev = by_index.setdefault(it["index"], it["index_code"])
+        if prev != it["index_code"]:
+            raise HTTPException(status_code=400, detail=f"指数「{it['index']}」出现了两个不同代码")
+    try:
+        snap = fetch_snapshot([it["tcode"] for it in norm])
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"行情接口不可用，无法校验名单，未保存：{exc}")
+    unknown = [it["code"] for it in norm if it["tcode"] not in snap]
+    if unknown:
+        raise HTTPException(status_code=400, detail="以下代码取不到行情，未保存：" + "、".join(unknown))
+    for it in norm:
+        it["name"] = snap[it["tcode"]].get("name") or it["name"]
+    try:
+        saved = watchlist_mod.save_watchlist(norm)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=f"保存名单失败：{exc}")
+    started = _start_rebuild()
+    return {
+        "ok": True, "saved": len(saved), "rebuild_started": started,
+        "message": "已保存，正在按新名单重新采集（约 45–60 秒）" if started
+        else "已保存；当前已有一轮采集在跑，稍后会自动生效",
+    }
+
+
+@app.get("/api/watchlist/status")
+def api_watchlist_status():
+    """后台重新采集的状态（面板保存后轮询）。"""
+    with _rebuild_lock:
+        return dict(_rebuild_state)
 
 
 @app.get("/")

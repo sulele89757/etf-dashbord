@@ -98,7 +98,8 @@
     "multiple": 1.36, "z": 0.66, "pct": 74.2,
     "alert_state": false, "last_alert_time": "10:20", "alert_count": 1,
     "max_multiple": 5.69, "max_z": 3.8,
-    "latest_net_flow": 14.49
+    "latest_net_flow": 14.49,
+    "net_flow_status": "ok"
   }]
 }
 ```
@@ -115,7 +116,7 @@
 | `alert_state` | 已含「最后一次触发后保留 5 分钟」滞回，前端直接用，不要自行推导 |
 | `alert_count` | 当日触发次数 |
 | `max_multiple` / `max_z` | 当日峰值，收盘后用它做卡片主读数 |
-| `latest_net_flow` | 最近一次份额快照推算的净申赎（亿元）；沪市份额源未日更时为 `null` |
+| `latest_net_flow` / `net_flow_status` | 最近一次份额快照推算的净申赎（亿元）及状态：`ok`；`stale`（份额源未日更）；`insufficient`（该指数下有的标的还没有两日份额快照，例如新加入的 ETF，**此时数字为 null，不能显示成「没有申赎」或「源未日更」**）；`none`（无份额数据）。前端按状态显示「份额源未日更 / 样本不足 / —」 |
 
 ## 5. GET /api/series/{index_code}?date=YYYY-MM-DD
 
@@ -145,6 +146,7 @@
 {
   "threshold": 100.0,
   "scope": "core_20",
+  "share_coverage": {"total": 20, "covered": 18, "missing": ["159352", "563360"]},
   "sample_count": 6,
   "trust": {"ok": true, "today": "2026-12-11", "prev": "2026-12-10",
             "markets": {"sh": "ok", "sz": "ok"}, "lag_days": 2},
@@ -161,7 +163,8 @@
 `trust.markets` 的 `stale` 表示该市场 ≥70% 标的份额两日未变，属行情商字段未日更：
 此时前端必须显示「份额源未日更」，**不得**把 0 讲成「没有申赎」。
 `days` 覆盖份额快照已有的全部交易日（当前 13–60 天，取决于采集历史）。
-`days` / `products` / `categories` 三处净申赎**口径一致**（都是核心池 20 只），逐只相加等于合计。
+`days` / `products` / `categories` 三处净申赎**口径一致**（都是核心池；`scope` 为 `core_{N}`，N 随自选名单动态变化），逐只相加等于合计。
+`share_coverage` 给出核心池的份额覆盖：`missing` 里的标的是新纳入、还没攒够份额历史的 ETF——合计暂不含它们，前端必须如实提示，不能当成完整合计。
 `trust.lag_days` 是份额快照相对最新交易日的滞后交易日数。
 
 - `days` **只含相邻交易日的单日差额**（`span_days=1`），可以直接画柱、直接和 100 亿门槛比。
@@ -193,7 +196,7 @@
 ```
 
 矩阵覆盖范围受份额快照可用天数限制，前端需说明「基于已有 N 天份额快照」。
-口径与 `/api/topup` 一致（核心池 20 只），所以同一天的合计应当相等。
+口径与 `/api/topup` 一致（核心池 `core` 标的），所以同一天的合计应当相等。
 
 ## 9. GET /api/backtest
 
@@ -225,7 +228,7 @@
                  "reason": "量价都平静：既没放量，主动净买入也不为正。"},
   "metrics": {"today_total": 324.86, "avg20_total": 597.99, "ratio_vs_avg20": 0.54,
               "net_buy_total": 5.68, "large_net_buy": -6.05, "small_net_buy": 11.73,
-              "multiple_threshold": 8.0, "alert_count": 1, "alerted_indices": ["科创50"]},
+    "multiple_threshold": 5.25, "z_threshold": 2.25, "alert_count": 1, "alerted_indices": ["科创50"]},
   "highlights": [{"index_name": "科创50", "scope": "core", "max_multiple": 13.95, "max_z": 3.56,
                   "net_buy": 24.66, "same_direction": true}],
   "layers": [{"index_name": "科创50", "scope": "core", "max_multiple": 13.95,
@@ -240,10 +243,56 @@
 
 字段分工（避免两处重复展示）：
 - `highlights`：当日放量最猛的 3 个指数，用于横幅里的「今日亮点」三行；
-- `layers`：全部 11 类的完整分层（含 `group` 大盘/中小盘），用于分层条形图；
+- `layers`：全部跟踪指数（默认 13 类）的完整分层（含 `group` 大盘/中小盘），用于分层条形图；
 - `metrics.net_buy_total` 恒等于 `large_net_buy + small_net_buy`（三者都只算核心池口径）。
 
-## 11. 错误与降级
+## 11. 自选管理（watchlist）
+
+运行期名单保存在 `config/watchlist.json`（首次运行从 `assets/watchlist.default.json` 复制生成）；
+`assets/huijin_pool.json` 是只读历史池，仅用于给老成员标注 `huijin_yi`。
+
+### GET /api/watchlist[?default=1]
+
+返回当前名单（`default=1` 返回默认名单，用于「恢复默认」）。
+
+```json
+{
+  "items": [
+    {"code": "510300", "name": "沪深300ETF华泰柏瑞", "index": "沪深300", "index_code": "000300",
+     "group": "core", "huijin_yi": 735.13, "aum": 2427.13, "building": true}
+  ],
+  "indexes": [{"name": "沪深300", "code": "000300"}],
+  "updated_at": "2026-12-15T11:38:09+08:00",
+  "core_count": 20, "watch_count": 7, "source": "config"
+}
+```
+
+`group`：`core`（计入总览合计 / 复盘 / 托底）或 `watch`（只做对照；当某指数没有核心标的时卡片 `scope=watch_only`）。
+`huijin_yi` 仅历史池成员有值，其余为 `null`；`building=false` 表示该代码还没进当前库（刚保存、待采集）。
+
+### GET /api/watchlist/lookup?code=XXXXXX
+
+用腾讯实时行情核对代码，返回名称、规模与猜测的跟踪指数（面板添加前的预览）。
+错误：400 代码格式 / 404 取不到行情 / 502 行情源不可用。
+
+### POST /api/watchlist
+
+请求：`{"items": [{"code": "510300", "name": "…", "index": "沪深300", "group": "core"}]}`（整表替换）。
+服务端校验：6 位代码、不重复、分组只能是 core/watch、指数必须在 `INDEX_MAP` 中（或条目自带 `index_code`）、
+同一指数不能对应两个指数代码、至少 1 只核心且不超过 40 只、行情源能取到每个代码。
+通过后原子写 `config/watchlist.json` 并在后台线程执行 `python -m ingest.build_db`（与 collector 用文件锁互斥）。
+返回：`{"ok": true, "saved": 27, "rebuild_started": true, "message": "…"}`。
+错误：400 校验失败原因（中文）；502 行情源不可用（未保存）；500 写文件失败。
+
+### GET /api/watchlist/status
+
+```json
+{"running": true, "started_at": "…", "finished_at": null, "ok": null, "message": "正在按新名单重新采集（约 45–60 秒）…"}
+```
+
+后台采集结束后 `running=false, ok=true|false, message` 给出结果；面板轮询到成功后刷新页面。
+
+## 12. 错误与降级
 
 - 库缺失：服务启动即失败并提示 `请先执行 python -m ingest.build_db`。
 - 未知 `index_code`：`404` + `{"detail": "unknown index_code"}`。

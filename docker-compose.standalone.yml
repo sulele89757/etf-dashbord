@@ -28,6 +28,8 @@ services:
     volumes:
       # 数据库落当前目录的 data/，容器重建不丢，备份直接拷这个文件即可
       - ./data:/app/data
+      # 自选名单由面板「自选管理」写入，首次启动会自动从默认名单生成
+      - ./config:/app/config
     expose:
       - "8770"
     healthcheck:
@@ -49,14 +51,17 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ./data:/app/data
+      - ./config:/app/config
     entrypoint: ["/bin/sh", "-c"]
-    # 只在交易日 08:55–16:10 每 5 分钟重采集一次；失败保留旧库
+    # 只在交易时段每 5 分钟重采集一次：上午 08:55–11:32、下午 12:58–16:10；午休（11:33–12:57）跳过
     command:
       - |
         while true; do
           dow=$$(date +%u); hhmm=$$(date +%H%M)
-          if [ "$$dow" -le 5 ] && [ "$$hhmm" -ge 0855 ] && [ "$$hhmm" -le 1610 ]; then
-            python -m ingest.build_db || echo "[collector] 采集失败，保留旧库"
+          if [ "$$dow" -le 5 ]; then
+            if { [ "$$hhmm" -ge 0855 ] && [ "$$hhmm" -le 1132 ]; } || { [ "$$hhmm" -ge 1258 ] && [ "$$hhmm" -le 1610 ]; }; then
+              python -m ingest.build_db || echo "[collector] 采集失败，保留旧库"
+            fi
           fi
           sleep 300
         done

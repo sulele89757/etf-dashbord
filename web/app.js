@@ -304,6 +304,29 @@ function marketState(meta) {
   return { value: value, inferred: true };
 }
 
+function localMarketState() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(now);
+  const pick = function (type) {
+    const hit = parts.find(function (p) {
+      return p.type === type;
+    });
+    return hit ? hit.value : '0';
+  };
+  const minute = Number(pick('hour')) * 60 + Number(pick('minute'));
+  const weekday = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Shanghai' })).getDay();
+  if (weekday === 0 || weekday === 6) return 'closed';
+  if (minute < 570) return 'pre';
+  if (minute > 690 && minute < 780) return 'lunch';
+  if (minute <= 900) return 'open';
+  return 'closed';
+}
+
 const RV_CLASS = {
   hot: 'rv-hot',
   mid: 'rv-mid',
@@ -800,7 +823,7 @@ function renderCards() {
     row('z 值', num(closed ? c.max_z : c.z, 2));
     row('报警次数', (c.alert_count === null || c.alert_count === undefined ? '—' : c.alert_count) + ' 次');
     row('净申赎', c.latest_net_flow === null || c.latest_net_flow === undefined
-      ? '份额源未日更'
+      ? (c.net_flow_status === 'insufficient' ? '样本不足' : (c.net_flow_status === 'stale' ? '份额源未日更' : '—'))
       : signed(c.latest_net_flow, 2) + ' 亿', signClass(c.latest_net_flow));
 
     const foot = el('div', 'card-foot');
@@ -1103,6 +1126,11 @@ function renderTopup() {
       );
     }
     parts.push('净申赎估值：' + (t.valuation_label || '按收盘价近似净值（valuation=' + (t.valuation || '—') + '）'));
+    const cov = t.share_coverage;
+    if (cov && cov.missing && cov.missing.length) {
+      parts.push('份额覆盖 ' + cov.covered + '/' + cov.total + ' 只，缺 ' + cov.missing.join('、') +
+        ' 的份额历史（新纳入标的需收盘后逐日累积）');
+    }
     const periods = t.excluded_periods || [];
     parts.push(
       periods.length
@@ -1565,6 +1593,13 @@ function pad2(n) {
 function renderCountdown() {
   const box = document.getElementById('factRefresh');
   if (!box) return;
+  const host = box.parentNode;
+  if (localMarketState() !== 'open') {
+    box.textContent = '休市暂停';
+    if (host) host.title = '盘前 / 午休 / 收盘期间数据不再变化，自动刷新已暂停；开盘后自动恢复';
+    return;
+  }
+  if (host) host.title = '交易时段每 60 秒自动刷新一次；盘中采集器每 5 分钟更新一次数据库；休市自动暂停';
   if (refreshBusy) {
     box.textContent = '刷新中';
     return;
@@ -1614,6 +1649,10 @@ function startRefreshTicker() {
   nextRefreshAt = Date.now() + REFRESH_SECONDS * 1000;
   renderCountdown();
   window.setInterval(function () {
+    if (localMarketState() !== 'open') {
+      renderCountdown();
+      return;
+    }
     if (refreshBusy) return;
     if (Date.now() >= nextRefreshAt) {
       refreshData();
@@ -1776,8 +1815,312 @@ window.addEventListener('resize', function () {
   }, 120);
 });
 
+const WATCH_API = '/api/watchlist';
+const watchState = { open: false, draft: [], indexes: [], busy: false, preview: null };
+
+function watchEl(id) {
+  return document.getElementById(id);
+}
+
+function watchMsg(text, isErr) {
+  const box = watchEl('watchAddMsg');
+  if (!box) return;
+  box.textContent = text || '';
+  box.classList.toggle('is-err', !!isErr);
+}
+
+async function sendJSON(path, method, body) {
+  const res = await fetch(API + path, {
+    method: method || 'GET',
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    cache: 'no-store'
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch (err) {
+    data = null;
+  }
+  if (!res.ok) {
+    const msg = data && data.detail
+      ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail))
+      : (path + ' → HTTP ' + res.status);
+    throw new Error(msg);
+  }
+  return data;
+}
+
+function renderWatchSummary() {
+  const core = watchState.draft.filter(function (x) { return x.group === 'core'; }).length;
+  const watch = watchState.draft.length - core;
+  const idxCount = new Set(watchState.draft.map(function (x) { return x.index; })).size;
+  const box = watchEl('watchSummary');
+  if (box) {
+    box.innerHTML = '<span>共 <b>' + watchState.draft.length + '</b> 只</span>' +
+      '<span>核心池 <b>' + core + '</b></span><span>观察池 <b>' + watch + '</b></span>' +
+      '<span>覆盖 <b>' + idxCount + '</b> 类指数</span><span>改动在保存前不生效</span>';
+  }
+}
+
+function renderWatchGroups() {
+  const host = watchEl('watchGroups');
+  if (!host) return;
+  host.innerHTML = '';
+  const map = new Map();
+  watchState.draft.forEach(function (it) {
+    if (!map.has(it.index)) map.set(it.index, []);
+    map.get(it.index).push(it);
+  });
+  if (!map.size) {
+    host.appendChild(el('div', 'wd-empty', '名单为空：请恢复默认名单，或在下方添加 ETF。'));
+    return;
+  }
+  map.forEach(function (list, indexName) {
+    const group = el('div', 'wd-group');
+    const head = el('div', 'wd-group-h');
+    head.appendChild(el('span', 'wd-ic', list[0].index_code || '——'));
+    head.appendChild(el('span', null, indexName));
+    head.appendChild(el('span', 'wd-cnt', list.length + ' 只'));
+    group.appendChild(head);
+    list.forEach(function (it) {
+      const row = el('div', 'wd-row');
+      row.appendChild(el('span', 'wd-row-name', it.name || it.code));
+      row.appendChild(el('span', 'wd-row-code', it.code));
+      if (it.huijin_yi) row.appendChild(el('span', 'wd-tag is-huijin', '汇金历史'));
+      const tag = el('span', 'wd-tag ' + (it.group === 'core' ? 'is-core' : 'is-watch'), it.group === 'core' ? '核心' : '观察');
+      tag.title = '点击切换 核心 / 观察';
+      tag.style.cursor = 'pointer';
+      tag.addEventListener('click', function () {
+        it.group = it.group === 'core' ? 'watch' : 'core';
+        renderWatchGroups();
+        renderWatchSummary();
+      });
+      row.appendChild(tag);
+      const del = el('button', 'wd-del', '×');
+      del.type = 'button';
+      del.title = '移除';
+      del.addEventListener('click', function () {
+        watchState.draft = watchState.draft.filter(function (x) { return x.code !== it.code; });
+        renderWatchGroups();
+        renderWatchSummary();
+      });
+      row.appendChild(del);
+      group.appendChild(row);
+    });
+    host.appendChild(group);
+  });
+}
+
+function renderWatchPreview(preview) {
+  const box = watchEl('watchPreview');
+  const nameBox = watchEl('watchPreviewName');
+  const sel = watchEl('watchIndexSel');
+  if (!box || !nameBox || !sel) return;
+  watchState.preview = preview || null;
+  if (!preview) {
+    box.classList.add('hidden');
+    return;
+  }
+  nameBox.textContent = preview.name + '（' + preview.code + '）' +
+    (preview.aum !== null && preview.aum !== undefined ? ' · 规模 ' + num(preview.aum, 1) + ' 亿' : '');
+  sel.innerHTML = '';
+  watchState.indexes.forEach(function (ix) {
+    const opt = el('option', null, ix.name + '（' + ix.code + '）');
+    opt.value = ix.name;
+    if (ix.name === preview.index_guess) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  box.classList.remove('hidden');
+}
+
+async function openWatchlist() {
+  watchEl('watchCode').value = '';
+  renderWatchPreview(null);
+  watchMsg('', false);
+  watchEl('watchMask').classList.remove('hidden');
+  watchEl('watchDrawer').classList.remove('hidden');
+  watchEl('watchDrawer').setAttribute('aria-hidden', 'false');
+  watchState.open = true;
+  watchEl('watchSummary').textContent = '加载中…';
+  watchEl('watchGroups').innerHTML = '';
+  try {
+    const data = await sendJSON(WATCH_API, 'GET');
+    watchState.draft = (data.items || []).map(function (x) { return Object.assign({}, x); });
+    watchState.indexes = data.indexes || [];
+    renderWatchSummary();
+    renderWatchGroups();
+    watchMsg('输入 6 位代码后点「查询」，会从实时行情取回名称并猜一个跟踪指数；保存只改监测池，不动汇金历史池。', false);
+  } catch (err) {
+    watchEl('watchSummary').textContent = '加载失败：' + err.message;
+  }
+}
+
+function closeWatchlist() {
+  watchEl('watchDrawer').classList.add('hidden');
+  watchEl('watchMask').classList.add('hidden');
+  watchEl('watchDrawer').setAttribute('aria-hidden', 'true');
+  watchState.open = false;
+}
+
+async function watchLookup() {
+  const code = (watchEl('watchCode').value || '').replace(/\D/g, '');
+  watchEl('watchCode').value = code;
+  if (code.length !== 6) {
+    watchMsg('请输入 6 位 ETF 代码', true);
+    return;
+  }
+  if (watchState.draft.some(function (x) { return x.code === code; })) {
+    watchMsg('该代码已在当前名单中', true);
+    return;
+  }
+  watchMsg('查询中…', false);
+  try {
+    const info = await sendJSON(WATCH_API + '/lookup?code=' + encodeURIComponent(code), 'GET');
+    const guess = watchState.indexes.some(function (ix) { return ix.name === info.index_guess; }) ? info.index_guess : '';
+    renderWatchPreview(Object.assign({}, info, { index_guess: guess }));
+    watchMsg(guess ? '已猜出跟踪指数，可手动改；确认后点「加入名单」。' : '未能从名称猜出跟踪指数，请手动选择。', false);
+  } catch (err) {
+    renderWatchPreview(null);
+    watchMsg('查询失败：' + err.message, true);
+  }
+}
+
+function watchAddFromPreview() {
+  const p = watchState.preview;
+  if (!p) return;
+  const indexName = watchEl('watchIndexSel').value;
+  const group = watchEl('watchGroupSel').value;
+  const ix = watchState.indexes.find(function (x) { return x.name === indexName; });
+  if (!ix) {
+    watchMsg('请选择跟踪指数', true);
+    return;
+  }
+  watchState.draft.push({
+    code: p.code, name: p.name, index: ix.name, index_code: ix.code, group: group,
+    huijin_yi: null, aum: p.aum, building: false
+  });
+  renderWatchSummary();
+  renderWatchGroups();
+  renderWatchPreview(null);
+  watchEl('watchCode').value = '';
+  watchMsg('已加入草稿；点右下角「保存并重新采集」才会生效。', false);
+}
+
+function setWatchStatus(text, cls) {
+  const box = watchEl('watchStatus');
+  if (!box) return;
+  box.classList.remove('hidden', 'is-ok', 'is-err', 'is-run');
+  if (cls) box.classList.add(cls);
+  box.textContent = text;
+}
+
+function setWatchButtons(disabled) {
+  ['watchSave', 'watchReset', 'watchAddBtn', 'watchLookupBtn'].forEach(function (id) {
+    const node = watchEl(id);
+    if (node) node.disabled = disabled;
+  });
+}
+
+function pollWatchRebuild() {
+  return new Promise(function (resolve) {
+    let tries = 0;
+    const tick = async function () {
+      tries += 1;
+      try {
+        const st = await sendJSON(WATCH_API + '/status', 'GET');
+        if (st.running) {
+          setWatchStatus((st.message || '正在重新采集…') + ' 已等待 ' + (tries * 2) + ' 秒', 'is-run');
+        } else if (st.ok !== null && st.ok !== undefined) {
+          if (st.ok) {
+            setWatchStatus((st.message || '新名单已生效') + ' · 即将刷新页面', 'is-ok');
+            window.setTimeout(function () { window.location.reload(); }, 1500);
+          } else {
+            setWatchStatus(st.message || '采集失败', 'is-err');
+            watchState.busy = false;
+            setWatchButtons(false);
+          }
+          resolve();
+          return;
+        }
+        if (tries > 150) {
+          setWatchStatus('等待超时：请查看容器日志，或稍后手动刷新页面。', 'is-err');
+          resolve();
+          return;
+        }
+      } catch (err) {
+        setWatchStatus('查询进度失败：' + err.message, 'is-err');
+      }
+      window.setTimeout(tick, 2000);
+    };
+    window.setTimeout(tick, 1200);
+  });
+}
+
+async function watchSave() {
+  if (watchState.busy) return;
+  if (!watchState.draft.length) {
+    watchMsg('名单为空，无法保存', true);
+    return;
+  }
+  watchState.busy = true;
+  setWatchButtons(true);
+  setWatchStatus('正在保存名单…', 'is-run');
+  try {
+    const body = {
+      items: watchState.draft.map(function (x) {
+        return { code: x.code, name: x.name, index: x.index, group: x.group };
+      })
+    };
+    const res = await sendJSON(WATCH_API, 'POST', body);
+    setWatchStatus(res.message || '已保存，正在重新采集…', 'is-run');
+    await pollWatchRebuild();
+  } catch (err) {
+    setWatchStatus('保存失败：' + err.message, 'is-err');
+    watchState.busy = false;
+    setWatchButtons(false);
+  }
+}
+
+async function watchResetDefault() {
+  try {
+    const data = await sendJSON(WATCH_API + '?default=1', 'GET');
+    watchState.draft = (data.items || []).map(function (x) { return Object.assign({}, x); });
+    renderWatchSummary();
+    renderWatchGroups();
+    renderWatchPreview(null);
+    watchMsg('已载入默认名单（尚未保存）。', false);
+  } catch (err) {
+    watchMsg('恢复默认失败：' + err.message, true);
+  }
+}
+
+function bindWatchlist() {
+  const bind = function (id, event, handler) {
+    const node = watchEl(id);
+    if (node) node.addEventListener(event, handler);
+  };
+  bind('watchBtn', 'click', openWatchlist);
+  bind('watchClose', 'click', closeWatchlist);
+  bind('watchMask', 'click', closeWatchlist);
+  bind('watchLookupBtn', 'click', watchLookup);
+  bind('watchCode', 'keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      watchLookup();
+    }
+  });
+  bind('watchAddBtn', 'click', watchAddFromPreview);
+  bind('watchSave', 'click', watchSave);
+  bind('watchReset', 'click', watchResetDefault);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && watchState.open) closeWatchlist();
+  });
+}
+
 async function boot() {
   bindTheme();
+  bindWatchlist();
   await loadMeta();
   renderStatus();
   renderFooter();

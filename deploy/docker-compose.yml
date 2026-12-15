@@ -27,6 +27,8 @@ services:
     volumes:
       # 数据库落宿主机，容器重建不丢数据
       - ../data:/app/data
+      # 自选名单（config/watchlist.json）落宿主机，面板「自选管理」写入后持久化
+      - ../config:/app/config
     expose:
       - "8770"
     healthcheck:
@@ -51,13 +53,16 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ../data:/app/data
+      - ../config:/app/config
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         while true; do
           dow=$$(date +%u); hhmm=$$(date +%H%M)
-          if [ "$$dow" -le 5 ] && [ "$$hhmm" -ge 0855 ] && [ "$$hhmm" -le 1610 ]; then
-            python -m ingest.build_db || echo "[collector] 采集失败，保留旧库"
+          if [ "$$dow" -le 5 ]; then
+            if { [ "$$hhmm" -ge 0855 ] && [ "$$hhmm" -le 1132 ]; } || { [ "$$hhmm" -ge 1258 ] && [ "$$hhmm" -le 1610 ]; }; then
+              python -m ingest.build_db || echo "[collector] 采集失败，保留旧库"
+            fi
           fi
           sleep 300
         done

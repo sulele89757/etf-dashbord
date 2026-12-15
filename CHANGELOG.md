@@ -2,6 +2,43 @@
 
 格式参考 Keep a Changelog；分类固定为 新增 / 变更 / 修复 / 移除 / 安全。
 
+## [0.2.0] - 2026-12-15
+
+### 新增
+
+- **自选名单（watchlist）可自定义**：新增 `ingest/watchlist.py`（读取 / 校验 / 原子写）；
+  `assets/huijin_pool.json`（只读历史池 24 只 + `huijin_yi`）与 `assets/watchlist.default.json`（默认监测池）分离；
+  运行期名单在 `config/watchlist.json`（首次运行自动生成，已 gitignore）。
+- 采集器改为读取自选名单：指数映射扩充（新增 科创100→000698、创业板50→399673），条目可显式带 `index_code`；
+  非法指数 / 重复代码 / 无核心池等直接在采集前报错并保留旧库；新增文件锁 `data/dashboard.db.lock`，
+  collector 与面板触发的重建互斥。
+- **收盘份额快照自动累积**：`persist_close_snapshot()` 在每个交易日 15:05 之后的采集轮次把当日 `etf_snapshot`
+  收盘份额写入 `etf_share`（`source=tencent_close`）；盘中不写，重复执行幂等。新加入的 ETF 从当天起逐日积累份额历史。
+- 接口：`GET /api/watchlist[?default=1]`、`GET /api/watchlist/lookup?code=`、`POST /api/watchlist`、
+  `GET /api/watchlist/status`；`cards[].net_flow_status`（ok / stale / insufficient / none）；
+  `topup.share_coverage`（核心池份额覆盖度与缺失代码）；`topup.scope` 改为动态 `core_{N}`。
+- 面板「自选管理」抽屉：按指数分组展示（汇金历史 / 核心 / 观察标签），点标签切换分组、移除、按代码查询加入
+  （实时行情取名称并猜指数）、恢复默认名单、「保存并重新采集」（轮询进度、完成后自动刷新页面）。
+- 推荐默认名单（按 2026-12-15 规模/流动性）：核心 20 只聚焦 7 类主流宽基——沪深300 ×4、上证50 ×1、
+  中证500 ×3、中证1000 ×4、中证A500 ×3（563360/159352/159338）、科创50 ×3（588000/588080/588050）、
+  创业板指 ×2；观察 7 只：510180、510230、515800、159901、512050、159949（创业板50）、588220（科创100）。
+  覆盖 13 类指数，卡片 13 张。
+
+### 变更
+
+- 放量阈值随新名单重校准：`倍数 ≥ 8.0 且 z ≥ 1.25` → **`倍数 ≥ 5.25 且 z ≥ 2.25`**（17 个交易日回放：
+  召回 71.6%、日均亮灯事件 7.06 次）；以后每次改名单建议重跑 `python -m quant.backtest`。
+- 卡片「净申赎」为空时按原因区分文案：`样本不足`（新纳入标的份额历史 < 2 天）/ `份额源未日更` / `—`。
+- 份额可信度自检 `share_trust()` 只统计当前监测池标的（JOIN `etf_basic`），避免已移出标的干扰 70% 规则。
+- `deploy/docker-compose.yml` 与 `docker-compose.standalone.yml` 为 app / collector 增加 `./config:/app/config` 挂载；
+  `.gitignore` 增加 `config/watchlist.json`、`data/*.lock`；`.dockerignore` 排除 `config`。
+- 面板说明页、README、`docs/API_CONTRACT.md`、`docs/CALIBRATION_NOTES.md` 同步新名单、自选管理与新阈值。
+
+### 移除
+
+- 移除 `assets/universe.json`（拆分为 `assets/huijin_pool.json` 与 `assets/watchlist.default.json`）。
+- 中证2000（563300）未纳入默认观察池：新浪指数线取不到 932000、东财当前被限流；需要时可在自选管理中自行添加。
+
 ## [0.1.0] - 2026-12-14
 
 ### 新增
@@ -61,6 +98,7 @@
 
 ### 修复
 
+- 休市期间不再空转刷新：前端倒计时只在交易时段（09:30–11:30、13:00–15:00 的工作日，按浏览器本地时钟的 Asia/Shanghai 时间）运行，盘前 / 午休 / 收盘显示「休市暂停」且不发任何自动请求，跨过开盘时刻自动恢复；collector 午休（11:33–12:57）跳过重建，只在 08:55–11:32、12:58–16:10 采集。
 - 修复多轴图表图例与右轴单位「点」挤在一起、字符外溢：`legendBase` 由右上角（`right: 0`）改为左上角（`left: 0`）独占一行，6 张带图例的图表 `grid.top` 由 34 提到 58，左轴「亿元」与右轴「点」各在自己的行上；日度全景图的月份 X 轴标签改为按容器宽度自适应抽稀（宽屏按季度显示）。
 - 修复加载/自动刷新瞬间标题栏闪出「/api/overview 接口不可用，成交额与倍数暂缺」：
   `renderStatus` 原先在总览数据尚未返回（`state.overview` 为 null）时就按失败分支渲染；

@@ -1,0 +1,168 @@
+{
+  "note": "默认监测池（推荐）：核心池 20 只聚焦 7 类主流宽基；观察池只做对照。此文件只作默认模板，运行期名单在 config/watchlist.json。",
+  "updated": "2026-12-15",
+  "items": [
+    {
+      "code": "510300",
+      "name": "沪深300ETF华泰柏瑞",
+      "index": "沪深300",
+      "group": "core"
+    },
+    {
+      "code": "510310",
+      "name": "沪深300ETF易方达",
+      "index": "沪深300",
+      "group": "core"
+    },
+    {
+      "code": "510330",
+      "name": "沪深300ETF华夏",
+      "index": "沪深300",
+      "group": "core"
+    },
+    {
+      "code": "159919",
+      "name": "沪深300ETF嘉实",
+      "index": "沪深300",
+      "group": "core"
+    },
+    {
+      "code": "510050",
+      "name": "上证50ETF华夏",
+      "index": "上证50",
+      "group": "core"
+    },
+    {
+      "code": "510500",
+      "name": "中证500ETF南方",
+      "index": "中证500",
+      "group": "core"
+    },
+    {
+      "code": "159922",
+      "name": "中证500ETF嘉实",
+      "index": "中证500",
+      "group": "core"
+    },
+    {
+      "code": "512500",
+      "name": "中证500ETF华夏",
+      "index": "中证500",
+      "group": "core"
+    },
+    {
+      "code": "512100",
+      "name": "中证1000ETF南方",
+      "index": "中证1000",
+      "group": "core"
+    },
+    {
+      "code": "560010",
+      "name": "中证1000ETF广发",
+      "index": "中证1000",
+      "group": "core"
+    },
+    {
+      "code": "159845",
+      "name": "中证1000ETF华夏",
+      "index": "中证1000",
+      "group": "core"
+    },
+    {
+      "code": "159629",
+      "name": "中证1000ETF富国",
+      "index": "中证1000",
+      "group": "core"
+    },
+    {
+      "code": "563360",
+      "name": "A500ETF华泰柏瑞",
+      "index": "中证A500",
+      "group": "core"
+    },
+    {
+      "code": "159352",
+      "name": "A500ETF南方",
+      "index": "中证A500",
+      "group": "core"
+    },
+    {
+      "code": "159338",
+      "name": "中证A500ETF国泰",
+      "index": "中证A500",
+      "group": "core"
+    },
+    {
+      "code": "588000",
+      "name": "科创50ETF华夏",
+      "index": "科创50",
+      "group": "core"
+    },
+    {
+      "code": "588080",
+      "name": "科创50ETF易方达",
+      "index": "科创50",
+      "group": "core"
+    },
+    {
+      "code": "588050",
+      "name": "科创50ETF工银",
+      "index": "科创50",
+      "group": "core"
+    },
+    {
+      "code": "159915",
+      "name": "创业板ETF易方达",
+      "index": "创业板指",
+      "group": "core"
+    },
+    {
+      "code": "159952",
+      "name": "创业板ETF广发",
+      "index": "创业板指",
+      "group": "core"
+    },
+    {
+      "code": "510180",
+      "name": "上证180ETF华安",
+      "index": "上证180",
+      "group": "watch"
+    },
+    {
+      "code": "510230",
+      "name": "金融ETF国泰",
+      "index": "上证180金融",
+      "group": "watch"
+    },
+    {
+      "code": "515800",
+      "name": "中证800ETF汇添富",
+      "index": "中证800",
+      "group": "watch"
+    },
+    {
+      "code": "159901",
+      "name": "深证100ETF易方达",
+      "index": "深证100",
+      "group": "watch"
+    },
+    {
+      "code": "512050",
+      "name": "A500ETF华夏",
+      "index": "中证A500",
+      "group": "watch"
+    },
+    {
+      "code": "159949",
+      "name": "创业板50ETF华安",
+      "index": "创业板50",
+      "group": "watch"
+    },
+    {
+      "code": "588220",
+      "name": "科创100ETF鹏华",
+      "index": "科创100",
+      "group": "watch"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 {
-  "z_threshold": 1.25,
-  "multiple_threshold": 8.0,
+  "z_threshold": 2.25,
+  "multiple_threshold": 5.25,
   "threshold_mode": "and",
   "baseline_days": 20,
   "hold_minutes": 5,
@@ -17,6 +17,6 @@
   "topup_threshold": 100.0,
   "topup_excluded_periods": [],
   "min_alert_amount_yi": 0.1,
-  "calibrated_at": "2026-12-14T15:25:24+08:00",
-  "calibration_note": "2026-12-14 由 quant/backtest.py 逐日回放校准：可评分 17 个交易日（etf_minute5 覆盖 22 日，前 5 日历史基线不足 5 天）；门槛为「倍数∧z 交集」（与 anomaly.score 的 AND 判定一致），recall=71.2%、日均报警 8.94 桶次（6.35 个亮灯事件）、日均误报 6.47 桶次。z_threshold 是噪声地板而非主判据：倍数门槛负责抓 5 倍以上大柱，z 只用来削掉高倍数低波动的噪声；把它抬到 3.2 以上会漏掉一半以上真值桶。单位：topup_threshold 与 min_alert_amount_yi 为亿元，multiple_threshold 为倍数"
+  "calibrated_at": "2026-12-15T11:45:08+08:00",
+  "calibration_note": "2026-12-15 由 quant/backtest.py 逐日回放校准：可评分 17 个交易日（etf_minute5 覆盖 22 日，前 5 日历史基线不足 5 天）；门槛为「倍数∧z 交集」（与 anomaly.score 的 AND 判定一致），recall=71.6%、日均报警 9.35 桶次（7.06 个亮灯事件）、日均误报 6.53 桶次。z_threshold 是噪声地板而非主判据：倍数门槛负责抓 5 倍以上大柱，z 只用来削掉高倍数低波动的噪声；把它抬到 3.2 以上会漏掉一半以上真值桶。单位：topup_threshold 与 min_alert_amount_yi 为亿元，multiple_threshold 为倍数"
 }

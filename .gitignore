@@ -5,4 +5,5 @@ data/*.db-shm
 __pycache__/
 *.pyc
 .env
-
+config/watchlist.json
+data/*.lock

@@ -2,8 +2,12 @@
 
 数据来源（无需 token、无需积分）：
 - 腾讯 qt.gtimg.cn        → ETF 快照（价格/成交额/外盘内盘/规模/份额）
-- 东财 push2his kline     → 日线（klt=101）、5 分钟（klt=5）、当日 1 分钟（klt=1）
-- skill 的份额快照历史    → 2026-11-16 起的 13 个交易日收盘份额（第三方回填，标注 source）
+- 新浪 K 线（东财兜底）    → 日线、5 分钟、当日 1 分钟
+- assets/share_history    → 随项目自带的 15 天收盘份额（第三方回填，标注 source）
+- 每日收盘后的 etf_snapshot → 自动追加到 etf_share，让新老标的的份额历史持续累积
+
+名单来源：ingest/watchlist.py 读取 config/watchlist.json（自选监测池），
+huijin_yi 从 assets/huijin_pool.json 历史池关联，仅作历史标签。
 
 产出的库同时支持两件事：
 1. 看板渲染（当日分钟柱、12 张卡片、资金全景）；
@@ -19,6 +23,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
@@ -28,35 +33,17 @@ if ROOT not in sys.path:
 
 from ingest import source_eastmoney, source_sina  # noqa: E402
 from ingest.source_tencent import fetch_snapshot  # noqa: E402
+from ingest.watchlist import (  # noqa: E402
+    BENCHMARK, INDEX_MAP, load_watchlist_items,
+)
 from server.db import DB_PATH, SCHEMA_SQL, init_db  # noqa: E402
 
-UNIVERSE_PATH = os.path.join(ROOT, "assets", "universe.json")
 # 份额快照目录：默认用项目自带的 assets/share_history，可用环境变量覆盖以便对接每日采集
 SHARE_HISTORY_DIR = (os.environ.get("SHARE_HISTORY_DIR")
                      or os.path.join(ROOT, "assets", "share_history"))
 DAILY_START = "2023-10-01"
-
-# 指数名称 → 东财指数代码。上证综指作为大盘基准单独处理。
-INDEX_MAP = {
-    "沪深300": "000300",
-    "上证50": "000016",
-    "中证500": "000905",
-    "中证1000": "000852",
-    "中证A500": "000510",
-    "科创50": "000688",
-    "创业板指": "399006",
-    "上证180": "000010",
-    "上证180金融": "000018",
-    "深证100": "399330",
-    "中证800": "000906",
-}
-BENCHMARK = ("000001", "上证综指")
-
-
-def load_universe() -> list[dict]:
-    """读取 24 只标的名单（20 核心 + 4 观察），来自 skill 的 assets/universe.json。"""
-    with open(UNIVERSE_PATH, "r", encoding="utf-8") as fh:
-        return json.load(fh)["items"]
+BUILD_LOCK_PATH = DB_PATH + ".lock"
+LOCK_STALE_SECONDS = 900
 
 
 def to_rows_daily(code: str, bars: list[dict], start: str) -> list[tuple]:
@@ -203,7 +190,82 @@ def publish(build_path: str) -> None:
             os.remove(path)
 
 
+def persist_close_snapshot(conn: sqlite3.Connection, now: datetime | None = None) -> int:
+    """收盘后把当日份额快照写入 etf_share，让份额历史能按天累积。
+
+    盘中绝不写：当日尚未收盘时留给 15:05 之后的采集轮次；周末 / 隔天运行则直接
+    写入最后一份快照。每只 ETF 取该日 quote_time 最新的一条记录。返回写入行数。
+    """
+    now = now or datetime.now()
+    row = conn.execute("SELECT MAX(trade_date) AS d FROM etf_snapshot").fetchone()
+    latest = row[0] if row else None
+    if not latest:
+        return 0
+    today = now.strftime("%Y-%m-%d")
+    if latest == today and now.hour * 60 + now.minute < 15 * 60 + 5:
+        return 0
+    rows = conn.execute(
+        "SELECT s.ts_code AS ts_code, s.share_fen AS share_fen FROM etf_snapshot s "
+        "JOIN (SELECT ts_code, MAX(quote_time) AS qt FROM etf_snapshot "
+        "      WHERE trade_date = ? GROUP BY ts_code) m "
+        "  ON s.ts_code = m.ts_code AND s.quote_time = m.qt AND s.trade_date = ? "
+        "WHERE s.share_fen > 0",
+        (latest, latest),
+    ).fetchall()
+    if not rows:
+        return 0
+    conn.executemany(
+        "INSERT OR REPLACE INTO etf_share(ts_code, trade_date, share_fen, source) VALUES (?,?,?,?)",
+        [(r[0], latest, r[1], "tencent_close") for r in rows],
+    )
+    return len(rows)
+
+
+def acquire_build_lock():
+    """文件锁：同一时刻只允许一轮采集（collector 与面板「保存并重新采集」互斥）。
+
+    返回文件描述符；已有采集在进行时返回 None。锁文件超过 15 分钟视为残留并清理。
+    """
+    os.makedirs(os.path.dirname(BUILD_LOCK_PATH), exist_ok=True)
+    try:
+        fd = os.open(BUILD_LOCK_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            if time.time() - os.path.getmtime(BUILD_LOCK_PATH) > LOCK_STALE_SECONDS:
+                os.remove(BUILD_LOCK_PATH)
+                return acquire_build_lock()
+        except OSError:
+            pass
+        return None
+    os.write(fd, str(os.getpid()).encode("ascii", "ignore"))
+    return fd
+
+
+def release_build_lock(fd) -> None:
+    """释放采集锁。"""
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    try:
+        os.remove(BUILD_LOCK_PATH)
+    except OSError:
+        pass
+
+
 def main() -> None:
+    """入口：先抢文件锁，抢不到说明有另一轮采集在进行，直接跳过。"""
+    fd = acquire_build_lock()
+    if fd is None:
+        print("另一轮采集正在进行，本轮跳过")
+        return
+    try:
+        _build()
+    finally:
+        release_build_lock(fd)
+
+
+def _build() -> None:
     offline = "--offline" in sys.argv
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     # 先写临时库，全部写成功后原子替换正式库：
@@ -216,7 +278,12 @@ def main() -> None:
     conn.execute("PRAGMA journal_mode=WAL")
     init_db(conn)
 
-    items = load_universe()
+    try:
+        items = load_watchlist_items()
+    except (ValueError, RuntimeError, OSError) as exc:
+        conn.close()
+        print(f"自选名单无效，已放弃本次采集并保留旧库：{exc}")
+        raise SystemExit(1)
 
     if offline:
         conn.close()
@@ -260,8 +327,8 @@ def main() -> None:
     )
     conn.commit()
 
-    # 并发抓 24 只 ETF 的三种粒度
-    print("抓取 ETF 日线 / 5 分钟 / 1 分钟 ……")
+    core_n = sum(1 for it in items if it["group"] == "core")
+    print(f"监测池：{len(items)} 只（核心 {core_n} / 观察 {len(items) - core_n}），开始抓取日线 / 5 分钟 / 1 分钟 ……")
     with ThreadPoolExecutor(max_workers=3) as pool:
         etf_results = list(pool.map(pull_etf, items))
 
@@ -275,14 +342,14 @@ def main() -> None:
         m5_rows.extend(to_rows_minute(res["code"], res["m5"], "etf_minute5"))
         m1_rows.extend(to_rows_minute(res["code"], res["m1"], "etf_minute1"))
 
-    # 指数：上证综指 + 11 类跟踪指数
+    # 指数：上证综指 + 监测池涉及的跟踪指数（代码取每个指数的 index_code）
     print("抓取指数日线 / 5 分钟 / 1 分钟 ……")
     index_targets = [(BENCHMARK[1], BENCHMARK[0])]
-    used_names = {it["index"] for it in items}
-    for name in sorted(used_names):
-        code = INDEX_MAP.get(name)
-        if code:
-            index_targets.append((name, code))
+    seen_index: dict[str, str] = {}
+    for it in items:
+        seen_index.setdefault(it["index"], it["index_code"])
+    for name in sorted(seen_index):
+        index_targets.append((name, seen_index[name]))
     with ThreadPoolExecutor(max_workers=3) as pool:
         index_results = list(pool.map(lambda t: pull_index(t[0], t[1]), index_targets))
 
@@ -326,6 +393,7 @@ def main() -> None:
         raise SystemExit(1)
 
     share_rows = import_share_history(conn)
+    close_rows = persist_close_snapshot(conn)
 
     now = datetime.now().astimezone()
     meta = [
@@ -335,11 +403,13 @@ def main() -> None:
         ("benchmark_name", BENCHMARK[1]),
         ("index_map", json.dumps(INDEX_MAP, ensure_ascii=False)),
         ("share_history_rows", str(share_rows)),
+        ("share_close_rows", str(close_rows)),
         ("sources", "腾讯 qt.gtimg.cn（快照）/ 新浪 K 线（分钟与日线）/ 东财 K 线（兜底）/ "
                     "项目自带份额快照 assets/share_history"),
         ("disclaimer",
          "全部为公开行情数据推算：放量只代表交易活跃度突变，主动净买入是逐笔方向推算而非资金流入；"
-         "份额为 T+1 快照且需过可信度自检；名单是汇金历史持仓池，不代表当前持仓。不构成投资建议。"),
+         "份额为 T+1 快照且需过可信度自检；名单为自选监测池，其中标注汇金历史持仓的仅代表 2025 年报"
+         "披露的历史持有，不代表当前持仓。不构成投资建议。"),
     ]
     conn.executemany("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)", meta)
     conn.commit()
@@ -348,6 +418,8 @@ def main() -> None:
         return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
 
     print("\n构建完成：", DB_PATH)
+    print(f"  监测池          {len(items):>8d} 只（核心 {core_n} / 观察 {len(items) - core_n}，覆盖 {len(seen_index)} 类指数）")
+    print(f"  份额快照追加    {close_rows:>8d} 行（收盘后自动落库；盘中跳过）")
     for table in ("etf_basic", "etf_daily", "etf_minute5", "etf_minute1",
                   "etf_snapshot", "etf_share", "index_daily", "index_minute5", "index_minute1"):
         print(f"  {table:15s}{count(table):>9d} 行")

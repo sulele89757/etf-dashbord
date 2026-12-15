@@ -380,9 +380,9 @@
     <p>这份文档解释顶部状态条、收盘复盘横幅、四个区块里出现的状态词、指标与口径。所有读数都是公开行情的推算，不构成投资建议。</p>
     <div class="hero-pills">
       <span class="hero-pill"><b>6</b> 类复盘结论</span>
-      <span class="hero-pill"><b>11</b> 个跟踪指数</span>
+      <span class="hero-pill"><b>13</b> 类跟踪指数</span>
       <span class="hero-pill"><b>4</b> 个数据区块</span>
-      <span class="hero-pill">口径 <b>核心池 20 只</b></span>
+      <span class="hero-pill">默认 <b>核心 20 只</b></span>
       <span class="hero-pill">更新 <b>2026-12-15</b></span>
     </div>
     <svg class="hero-art" viewBox="0 0 420 190" fill="none" aria-hidden="true">
@@ -413,6 +413,7 @@
   <nav class="doc-nav" aria-label="目录">
     <a href="#quick" class="is-active">状态速查</a>
     <a href="#topbar">顶部状态条</a>
+    <a href="#watchlist">自选管理</a>
     <a href="#review">收盘复盘</a>
     <a href="#overview">01 盘中总览</a>
     <a href="#cards">02 分指数异动</a>
@@ -447,8 +448,9 @@
       <div class="state-group">
         <div class="sg-title">顶部工具区</div>
         <ul class="state-list">
-          <li><span class="doc-chip chip-accent">下次刷新</span><span>每 60 秒自动重拉全部接口的倒计时 <span class="doc-code">mm:ss</span></span></li>
+          <li><span class="doc-chip chip-accent">下次刷新</span><span>仅交易时段：每 60 秒自动重拉全部接口的倒计时 <span class="doc-code">mm:ss</span></span></li>
           <li><span class="doc-chip chip-accent">刷新中</span><span>倒计时归零、正在并行重拉 8 个接口</span></li>
+          <li><span class="doc-chip">休市暂停</span><span>盘前 / 午休 / 收盘：数据不再变化，倒计时和自动刷新都停下，不发请求；开盘自动恢复</span></li>
           <li><span class="doc-chip">主题：跟随系统</span><span>点一下循环切换：跟随系统 → 浅色 → 深色</span></li>
         </ul>
       </div>
@@ -465,8 +467,8 @@
       <div class="state-group">
         <div class="sg-title">分指数卡片 · 方向 chip <em>四态</em></div>
         <ul class="state-list">
-          <li><span class="doc-chip chip-red">放量·同向</span><span>峰值倍数 ≥ 8.0×，且主动净买入 &gt; 0</span></li>
-          <li><span class="doc-chip chip-amber">放量·方向不对</span><span>峰值倍数 ≥ 8.0×，但主动净买入 ≤ 0（更像换手或出货）</span></li>
+          <li><span class="doc-chip chip-red">放量·同向</span><span>峰值倍数 ≥ 5.25×（默认名单校准值），且主动净买入 &gt; 0</span></li>
+          <li><span class="doc-chip chip-amber">放量·方向不对</span><span>峰值倍数 ≥ 5.25×，但主动净买入 ≤ 0（更像换手或出货）</span></li>
           <li><span class="doc-chip">放量·方向未知</span><span>放量过阈值，但缺少外盘 / 内盘数据</span></li>
           <li><span class="doc-chip">未放量</span><span>峰值倍数没到放量阈值</span></li>
         </ul>
@@ -475,8 +477,9 @@
       <div class="state-group">
         <div class="sg-title">分指数卡片 · 标记</div>
         <ul class="state-list">
-          <li><span class="doc-chip chip-watch">仅观察池</span><span>该指数下没有核心池标的，退回用观察池标的聚合（中证A500）</span></li>
+          <li><span class="doc-chip chip-watch">仅观察池</span><span>该指数下没有核心池标的，退回用观察池标的聚合（如上证180、创业板50、科创100）</span></li>
           <li><span class="doc-chip">份额源未日更</span><span>份额字段不可信，净申赎数字被隐藏（不是没有申赎）</span></li>
+          <li><span class="doc-chip">样本不足</span><span>该指数里有刚加入的 ETF，还没有连续两日份额快照 → 净申赎暂不显示（不是数据源故障）</span></li>
           <li><span class="doc-chip">峰值 / 最新桶</span><span>收盘后大数字显示当日最大桶倍数；盘中显示最近一个完整桶</span></li>
         </ul>
       </div>
@@ -509,16 +512,44 @@
           <tr><td>副标签</td><td>徽标右侧：盘中显示「盘中」；其它状态显示「数据截至 HH:MM」，即分钟数据的最后一分钟。</td></tr>
           <tr><td>交易日</td><td>当前展示的数据所属交易日。</td></tr>
           <tr><td>市场状态</td><td>盘前 / 盘中 / 午休 / 收盘，按服务端本地时钟（Asia/Shanghai）推导，不查交易日历。</td></tr>
-          <tr><td>核心池</td><td>核心监测池 20 只 ETF（总览合计、托底信号、指数卡片都用这个口径）。另有 4 只观察池标的，合计 24 只，覆盖 11 类跟踪指数。</td></tr>
+          <tr><td>核心池</td><td>核心监测池（默认 20 只，聚焦 7 类主流宽基；计入总览合计、托底信号、复盘结论与指数卡片聚合）。另有默认 7 只观察池标的，合计 27 只，覆盖 13 类跟踪指数；名单可在「自选管理」里调整。</td></tr>
           <tr><td>今日成交额</td><td>核心池 20 只当日累计成交额（亿元）。盘中是到当前时刻的累计。</td></tr>
           <tr><td>对 20 日均额</td><td>今日成交额 ÷ 过去 20 个交易日日均成交额，全天对全天的粗比，用来看今天是缩量还是放量。它不是卡片上的「倍数」。</td></tr>
           <tr><td>数据时间</td><td>服务端生成本次数据的时间，每次刷新会更新。</td></tr>
-          <tr><td>下次刷新</td><td>页面每 60 秒自动重拉全部接口的倒计时；归零后进入「刷新中」。后端响应缓存 20 秒，采集器在交易时段每 5 分钟更新数据库，新数据最长约 5–6 分钟体现。</td></tr>
+          <tr><td>下次刷新</td><td>只在交易时段（09:30–11:30、13:00–15:00）每 60 秒自动重拉全部接口的倒计时；归零后进入「刷新中」。盘前 / 午休 / 收盘显示「休市暂停」并停止自动请求，开盘自动恢复。后端响应缓存 20 秒，采集器在交易时段每 5 分钟更新数据库，新数据最长约 5–6 分钟体现。</td></tr>
           <tr><td>主题</td><td>右上角按钮循环切换：跟随系统 → 浅色 → 深色，记录在浏览器本地。</td></tr>
+          <tr><td>自选管理</td><td>右上角「自选管理」打开抽屉，可切换核心 / 观察、按代码新增或移除 ETF、恢复默认名单；保存即写入服务器并自动重新采集。</td></tr>
         </tbody>
       </table>
     </div>
     <div class="callout"><span>状态判定用的是<b>服务器时钟</b>，不是交易日历。节假日打开会看到「盘中快照」，但交易日字段仍停在上一个交易日，两者对照即可识别。</span></div>
+  </section>
+
+  <section class="doc-section reveal" id="watchlist">
+    <header class="sec-head">
+      <span class="sec-index">W</span>
+      <div>
+        <h2>自选管理：自定义跟踪的 ETF</h2>
+        <p class="sec-kicker">Watchlist</p>
+      </div>
+    </header>
+    <p class="sec-lead">右上角「自选管理」按钮打开抽屉。监测池是可配置的：默认名单是推荐的 20 只核心（7 类主流宽基）+ 7 只观察；改动只影响监测池，不会改动只读的汇金历史持仓池。</p>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>操作 / 状态</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>核心 vs 观察</td><td>点每只 ETF 右侧的「核心 / 观察」标签切换。核心池计入总览合计、复盘结论、托底信号；观察池不参与合计，只做同指数对照与噪声识别。至少保留 1 只核心（建议 8–30 只、最多 40 只）。</td></tr>
+          <tr><td>汇金历史 tag</td><td>只有 2025 年报披露的汇金历史持仓池成员才有此标注；新加入的 ETF 没有，不代表汇金持有。</td></tr>
+          <tr><td>添加 ETF</td><td>输入 6 位代码 → 「查询」→ 从实时行情取回名称 / 规模并猜跟踪指数 → 确认指数与分组 → 「加入名单」。取不到行情的代码会被拒绝；同一指数必须使用同一指数代码。</td></tr>
+          <tr><td>仅观察池</td><td>某个指数下如果一只核心 ETF 都没有（如观察池里的上证180、创业板50、科创100），卡片仍会显示，但标「仅观察池」，读数噪声偏大。</td></tr>
+          <tr><td>样本不足</td><td>新加入的 ETF 还没有连续两日份额快照。份额在收盘后由采集器写入历史，通常要等到次日收盘后才攒够两日；期间该指数的净申赎显示「样本不足」，托底信号脚注会列出缺份额历史的代码（份额覆盖 N/M）。</td></tr>
+          <tr><td>保存并重新采集</td><td>写回 config/watchlist.json 后，后台按新名单重建数据库（约 45–60 秒，与定时采集用文件锁互斥）；成功后页面自动刷新。期间旧数据继续可用。</td></tr>
+          <tr><td>恢复默认名单</td><td>只是把默认名单载入草稿，仍需点「保存并重新采集」才生效。默认名单在 assets/watchlist.default.json，历史池在 assets/huijin_pool.json。</td></tr>
+          <tr><td>改名单后的阈值</td><td>放量阈值（倍数 / z）由默认名单回测校准；换池后指数成交额分布会变，建议运行 <span class="doc-code">python -m quant.backtest</span> 重新校准。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout"><span>默认推荐名单（2026-12-15 按规模 / 流动性）：核心 = 沪深300 ×4（510300 / 510310 / 510330 / 159919）、上证50 ×1（510050）、中证500 ×3（510500 / 159922 / 512500）、中证1000 ×4（512100 / 560010 / 159845 / 159629）、中证A500 ×3（563360 / 159352 / 159338）、科创50 ×3（588000 / 588080 / 588050）、创业板指 ×2（159915 / 159952）；观察 = 510180、510230、515800、159901、512050、159949、588220。</span></div>
   </section>
 
   <section class="doc-section reveal" id="review">
@@ -580,7 +611,7 @@
     <h3>横幅里的读数</h3>
     <div class="read-strip">
       <div class="read"><div class="read-k">右侧虚线框 ×</div><div class="read-v">今日成交额 ÷ 20 日均额，下面小字是两者绝对值（亿元）。</div></div>
-      <div class="read"><div class="read-k">20 日均额倍数</div><div class="read-v">格内标注放量阈值 8.0× 与 z 1.25，是 5 分钟桶打分用的校准值。</div></div>
+      <div class="read"><div class="read-k">20 日均额倍数</div><div class="read-v">格内标注放量阈值 5.25× 与 z 2.25，是 5 分钟桶打分用的校准值（默认名单）。</div></div>
       <div class="read"><div class="read-k">主动净买入合计</div><div class="read-v">(外盘 − 内盘) ÷ (外盘 + 内盘) × 成交额，在指数内标的上合计。只反映方向。</div></div>
       <div class="read"><div class="read-k">触发指数</div><div class="read-v">当日触发过异动的指数与次数。</div></div>
     </div>
@@ -621,7 +652,7 @@
         <p class="sec-kicker">Index cards &amp; anomaly score</p>
       </div>
     </header>
-    <p class="sec-lead">按 11 类跟踪指数分别看「今天这 5 分钟有没有放量、放量时钱往哪个方向走」。所有打分都在 5 分钟桶上做，点卡片可切换下方指数明细。</p>
+    <p class="sec-lead">按跟踪指数（默认名单 13 类）分别看「今天这 5 分钟有没有放量、放量时钱往哪个方向走」。所有打分都在 5 分钟桶上做，点卡片可切换下方指数明细。</p>
 
     <h3>卡片字段</h3>
     <div class="tbl">
@@ -629,12 +660,12 @@
         <thead><tr><th>字段</th><th>含义</th></tr></thead>
         <tbody>
           <tr><td>指数名 + N 只 ETF</td><td>参与聚合的 ETF 只数（核心池优先）。</td></tr>
-          <tr><td>仅观察池</td><td>该指数下没有核心池标的（目前是中证A500），退回用观察池标的聚合，读数噪声偏大。</td></tr>
+        <tr><td>仅观察池</td><td>该指数下没有核心池标的（例如上证180、创业板50、科创100），退回用观察池标的聚合，读数噪声偏大。</td></tr>
           <tr><td>大数字 + ×</td><td>放量倍数。收盘后显示「峰值」（当日最大的 5 分钟桶倍数）；盘中显示「最新桶」（最近一个已走完的桶）。</td></tr>
           <tr><td>5 分钟桶</td><td>当前桶的成交额（亿元）。收盘后即峰值桶的成交额。</td></tr>
           <tr><td>z 值</td><td>对数正态 z：把成交额取对数后相对历史同桶的标准化偏离，越大越异常。</td></tr>
           <tr><td>报警次数</td><td>当日该指数触发报警的 5 分钟桶个数。</td></tr>
-          <tr><td>净申赎</td><td>最近一次份额快照推算的净申购 / 净赎回（亿元），T+1 才有。显示「份额源未日更」时表示数据源不可信，不给数字。</td></tr>
+        <tr><td>净申赎</td><td>最近一次份额快照推算的净申购 / 净赎回（亿元），T+1 才有。显示「份额源未日更」表示数据源不可信；显示「样本不足」表示该指数有刚加入的 ETF 还没攒够两日快照——两者都不给数字，但原因不同。</td></tr>
           <tr><td>方向 chip</td><td>用峰值倍数是否达到放量阈值判断是否放量，再看主动净买入符号：同向 / 方向不对 / 方向未知 / 未放量。右侧「净买入 ±XX 亿」按红涨绿跌着色。</td></tr>
           <tr><td>底部灯</td><td>亮灯 / 今日触发 / 未触发；右侧显示「触发 HH:MM」或「最新桶 HH:MM」。</td></tr>
         </tbody>
@@ -667,7 +698,7 @@
         <tbody>
           <tr><td>5 分钟桶</td><td>把每个交易日切成 48 个 5 分钟桶，标签用桶末时刻（09:35 … 11:30、13:05 … 15:00）。所有异动打分都在桶上做：1 分钟额约为桶的 1/5，直接比会系统性低估倍数。尚未走完的桶（不足 5 个分钟点）不参与打分。</td></tr>
           <tr><td>20 日基准（同桶中位数）</td><td>该指数在过去 20 个交易日同一时点桶成交额的中位数。指数明细图里的灰色虚线，画在右侧偏移轴。</td></tr>
-          <tr><td>放量阈值（校准）</td><td>倍数 ≥ 8.0 且 z ≥ 1.25 才算报警（交集）。数值来自 20 个交易日逐日回放校准（召回 71.2%、日均亮灯事件约 6.35 次），不是理论概率。配置在 <span class="doc-code">quant/config.json</span>。</td></tr>
+          <tr><td>放量阈值（校准）</td><td>倍数 ≥ 5.25 且 z ≥ 2.25 才算报警（交集）。数值来自默认名单下 17 个可评分交易日的逐日回放校准（召回 71.6%、日均亮灯事件约 7.06 次），不是理论概率；换名单后建议重跑 <span class="doc-code">python -m quant.backtest</span>。配置在 <span class="doc-code">quant/config.json</span>。</td></tr>
           <tr><td>屏蔽窗口</td><td>开盘桶 09:35（含 09:30–09:35 开盘脉冲）与收盘桶 15:00（含尾盘竞价）不触发报警，但柱子照画、照统计。</td></tr>
           <tr><td>最小成交额门槛</td><td>桶成交额低于 0.1 亿元的，即使倍数很高也不报警——小体量标的的倍数噪声大。</td></tr>
           <tr><td>亮灯 5 分钟保持</td><td>最后一次触发后亮灯保留 5 分钟再复位（由后端 <span class="doc-code">alert_state</span> 直接给出）；「今日触发」标记保留全天用于复盘。</td></tr>
@@ -707,7 +738,7 @@
         <tbody>
           <tr><td>日度净申赎柱</td><td>核心池 20 只 ETF 当日净申赎合计（亿元）。红正绿负；描边高亮的是托底日；虚线是 100 亿门槛。</td></tr>
           <tr><td>托底日样本</td><td>满足托底日条件的天数。会随份额快照天数增长。</td></tr>
-          <tr><td>覆盖 N 个交易日 / 口径 core_20</td><td>当前纳入的份额快照天数；口径为核心池 20 只。</td></tr>
+        <tr><td>覆盖 N 个交易日 / 口径 core_N / 份额覆盖</td><td>当前纳入的份额快照天数；口径为核心池只数（随名单动态变化）。份额覆盖会列出核心池里缺份额历史的代码（新加入的标的）。</td></tr>
           <tr><td>跨期样本</td><td>相邻两次份额快照之间隔了多个交易日（快照缺口）产生的累计差额。只作提示：不计入托底日，也不进柱状图，因为它不是单日数据。</td></tr>
           <tr><td>份额快照 / 快照滞后 N 个交易日</td><td>最近一次可用的收盘份额快照日期；滞后 = 它相对最新交易日晚几个交易日（T+1 正常为 1）。</td></tr>
           <tr><td>份额源未日更</td><td>同一市场（沪 / 深）≥ 70% 的标的两日份额完全相同，判为行情商份额字段没有按日更新，此时警告并隐藏净申赎数字——不能把它当成「没有申赎」。</td></tr>
@@ -732,7 +763,7 @@
         <tbody>
           <tr><td>核心池成交额 / 上证综指</td><td>柱为每日核心池成交额（左轴，亿元），线为上证综指收盘（右轴，点）。自 2023-10 起约 770 个交易日，支持滚轮缩放。</td></tr>
           <tr><td>净流入线（金色，红绿点）</td><td>与托底信号同一口径的日度净申赎。只有存在份额快照的约 15 个交易日有值，其余日期为空，图上只连成一小段。</td></tr>
-          <tr><td>按跟踪指数拆分的逐日净申赎</td><td>行 = 11 类跟踪指数，列 = 有份额快照的交易日，单元格 = 当日净申赎（亿元），红正绿负。中证A500 按观察池口径纳入。含「月合计」列与「当日合计」行，当日合计与托底信号口径一致。</td></tr>
+        <tr><td>按跟踪指数拆分的逐日净申赎</td><td>行 = 13 类跟踪指数，列 = 有份额快照的交易日，单元格 = 当日净申赎（亿元），红正绿负。只有观察池标的的指数按观察池口径纳入。含「月合计」列与「当日合计」行，当日合计与托底信号口径一致。</td></tr>
         </tbody>
       </table>
     </div>
@@ -761,11 +792,11 @@
       </div>
       <div class="rule">
         <span class="rule-ico">!</span>
-        <div class="rule-b"><b>名单是历史标签</b>24 只标的来自汇金历史持仓池（2025 年报前十大持有人披露），不代表当前持仓。</div>
+        <div class="rule-b"><b>名单 ≠ 当前持仓</b>默认监测池是按规模 / 流动性推荐的（可自定义）；只有 2025 年报披露过的老成员带「汇金历史」标签，不代表当前持仓，新加入的更不代表汇金持有。</div>
       </div>
       <div class="rule">
         <span class="rule-ico">◷</span>
-        <div class="rule-b"><b>更新节奏</b>采集器在每个交易日 08:55–16:10 每 5 分钟重建数据库；页面每 60 秒自动重拉；后端响应缓存 20 秒。</div>
+        <div class="rule-b"><b>更新节奏</b>采集器在交易时段（08:55–11:32、12:58–16:10，午休 11:33–12:57 跳过）每 5 分钟重建数据库；15:05 之后的轮次会把收盘份额写入 etf_share（份额历史逐日累积）；页面只在交易时段每 60 秒自动重拉，休市显示「休市暂停」；后端响应缓存 20 秒。</div>
       </div>
       <div class="rule">
         <span class="rule-ico">⌁</span>

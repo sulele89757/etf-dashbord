@@ -25,9 +25,10 @@
       <div class="fact"><span class="fact-k">今日成交额</span><span class="fact-v fact-hl" id="factTotal">—</span></div>
       <div class="fact"><span class="fact-k">对 20 日均额</span><span class="fact-v fact-hl" id="factRatio">—</span></div>
       <div class="fact fact-time"><span class="fact-k">数据时间</span><span class="fact-v" id="factGen">—</span></div>
-      <div class="fact fact-refresh" title="页面数据每 60 秒自动刷新一次；盘中采集器每 5 分钟更新一次数据库"><span class="fact-k">下次刷新</span><span class="fact-v" id="factRefresh">--:--</span></div>
+      <div class="fact fact-refresh" title="交易时段每 60 秒自动刷新；盘前 / 午休 / 收盘暂停，开盘自动恢复"><span class="fact-k">下次刷新</span><span class="fact-v" id="factRefresh">--:--</span></div>
     </div>
     <div class="topbar-tools">
+      <button type="button" class="btn-theme" id="watchBtn" title="管理跟踪的 ETF 名单">自选管理</button>
       <a class="btn-theme btn-help" id="helpLink" href="/static/glossary.html" target="_blank" rel="noopener" title="状态与名词解释">面板说明</a>
       <button type="button" class="btn-theme" id="themeToggle" title="切换深浅色主题">
         <span id="themeLabel">跟随系统</span>
@@ -189,6 +190,43 @@
   <p class="disclaimer" id="disclaimer"></p>
   <p class="sources" id="sources"></p>
 </footer>
+
+<div class="drawer-mask hidden" id="watchMask"></div>
+<aside class="watch-drawer hidden" id="watchDrawer" aria-hidden="true" aria-label="自选管理">
+  <header class="wd-head">
+    <div>
+      <h3>自选管理</h3>
+      <p class="wd-sub">核心池计入总览合计、复盘结论与托底信号；观察池只做对照。保存后自动重新采集，约 45–60 秒生效。</p>
+    </div>
+    <button type="button" class="wd-close" id="watchClose" aria-label="关闭">×</button>
+  </header>
+  <div class="wd-body">
+    <div class="wd-summary" id="watchSummary">加载中…</div>
+    <div class="wd-groups" id="watchGroups"></div>
+    <div class="wd-add">
+      <div class="wd-add-title">添加 ETF</div>
+      <div class="wd-add-row">
+        <input type="text" id="watchCode" maxlength="6" inputmode="numeric" autocomplete="off" placeholder="6 位代码，例如 563360">
+        <button type="button" class="wd-btn" id="watchLookupBtn">查询</button>
+      </div>
+      <div class="wd-preview hidden" id="watchPreview">
+        <div class="wd-preview-name" id="watchPreviewName"></div>
+        <div class="wd-preview-row">
+          <label>跟踪指数 <select id="watchIndexSel"></select></label>
+          <label>分组 <select id="watchGroupSel"><option value="core">核心池</option><option value="watch">观察池</option></select></label>
+          <button type="button" class="wd-btn wd-btn-accent" id="watchAddBtn">加入名单</button>
+        </div>
+      </div>
+      <div class="wd-msg" id="watchAddMsg"></div>
+    </div>
+  </div>
+  <footer class="wd-foot">
+    <button type="button" class="wd-btn" id="watchReset">恢复默认名单</button>
+    <span class="wd-foot-space"></span>
+    <button type="button" class="wd-btn wd-btn-accent" id="watchSave">保存并重新采集</button>
+  </footer>
+  <div class="wd-status hidden" id="watchStatus"></div>
+</aside>
 
 <script src="/static/vendor/echarts.min.js"></script>
 <script type="module" src="/static/app.js"></script>

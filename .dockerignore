@@ -7,3 +7,4 @@ data
 deploy/.env
 deploy/up.sh
 deploy/up.ps1
+config

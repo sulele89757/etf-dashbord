@@ -1,0 +1,844 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>面板说明 · 状态与名词解释 · 国家队 ETF 资金监测看板</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1014'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23F5D06F'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/styles.css">
+<style>
+  html { scroll-behavior: smooth; scroll-padding-top: 120px; }
+  body { min-height: 100%; }
+
+  .doc-top {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 54px;
+    padding: 0 clamp(14px, 2.4vw, 34px);
+    background: color-mix(in srgb, var(--panel) 86%, transparent);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--line);
+  }
+  .doc-mark { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent); }
+  .doc-top-name { font-size: 13px; font-weight: 650; color: var(--text); white-space: nowrap; }
+  .doc-top-sep { width: 1px; height: 14px; background: var(--line); }
+  .doc-top-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .doc-back {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-2);
+    text-decoration: none;
+    padding: 5px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel-alt);
+    white-space: nowrap;
+    transition: border-color .15s, color .15s;
+  }
+  .doc-back:hover { border-color: var(--accent); color: var(--accent); }
+
+  .doc-wrap { max-width: 1060px; margin: 0 auto; padding: 26px clamp(14px, 2.4vw, 30px) 80px; }
+
+  .doc-hero {
+    position: relative;
+    overflow: hidden;
+    border-radius: 18px;
+    border: 1px solid var(--line);
+    background:
+      radial-gradient(120% 160% at 100% 0%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 52%),
+      radial-gradient(80% 120% at 0% 100%, color-mix(in srgb, var(--idx-line) 14%, transparent) 0%, transparent 60%),
+      linear-gradient(135deg, var(--panel) 0%, var(--panel-alt) 100%);
+    box-shadow: var(--shadow);
+    padding: clamp(24px, 4vw, 44px) clamp(22px, 4vw, 46px);
+    margin-bottom: 18px;
+  }
+  .hero-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    letter-spacing: 2.2px;
+    font-weight: 700;
+    color: var(--accent);
+    text-transform: uppercase;
+  }
+  .hero-eyebrow::before { content: ""; width: 22px; height: 1px; background: var(--accent); }
+  .doc-hero h1 {
+    margin: 14px 0 10px;
+    font-size: clamp(26px, 4vw, 40px);
+    line-height: 1.2;
+    letter-spacing: .5px;
+    color: var(--text);
+    font-weight: 750;
+  }
+  .doc-hero h1 span { color: var(--accent); }
+  .doc-hero p { max-width: 62ch; font-size: 14.5px; line-height: 1.9; color: var(--text-2); }
+  .hero-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+  .hero-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-2);
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--panel) 70%, transparent);
+  }
+  .hero-pill b { color: var(--accent); font-weight: 700; }
+  .hero-art {
+    position: absolute;
+    right: clamp(-30px, -2vw, -10px);
+    bottom: -6px;
+    width: min(42%, 400px);
+    height: auto;
+    opacity: .85;
+    pointer-events: none;
+  }
+  html[data-theme="dark"] .hero-art { opacity: .6; }
+
+  .doc-nav {
+    position: sticky;
+    top: 64px;
+    z-index: 20;
+    display: flex;
+    gap: 4px;
+    padding: 5px;
+    margin-bottom: 24px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--panel) 86%, transparent);
+    backdrop-filter: blur(12px);
+    overflow-x: auto;
+    scrollbar-width: none;
+    box-shadow: 0 10px 24px -22px rgba(16, 24, 40, .5);
+  }
+  .doc-nav::-webkit-scrollbar { display: none; }
+  .doc-nav a {
+    flex: 0 0 auto;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
+    text-decoration: none;
+    padding: 6px 13px;
+    border-radius: 999px;
+    white-space: nowrap;
+    transition: color .15s, background .15s;
+  }
+  .doc-nav a:hover { color: var(--text); }
+  .doc-nav a.is-active { color: var(--accent); background: var(--accent-soft); }
+
+  .doc-section {
+    position: relative;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: clamp(18px, 2.4vw, 28px) clamp(16px, 2.4vw, 30px) 18px;
+    margin-bottom: 20px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .03);
+  }
+  .sec-head { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 6px; }
+  .sec-index {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 750;
+    letter-spacing: .5px;
+  }
+  .sec-head h2 { margin: 0; font-size: 19px; letter-spacing: .3px; color: var(--text); line-height: 1.35; }
+  .sec-kicker { margin-top: 3px !important; font-size: 11px !important; letter-spacing: 1.8px; text-transform: uppercase; color: var(--muted-2) !important; font-weight: 650; }
+  .sec-lead { font-size: 13.5px; line-height: 1.9; color: var(--text-2); margin: 8px 0 6px; max-width: 74ch; }
+  .doc-section h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 26px 0 10px;
+    font-size: 13.5px;
+    letter-spacing: .4px;
+    color: var(--text);
+  }
+  .doc-section h3::before { content: ""; width: 3px; height: 13px; border-radius: 2px; background: var(--accent); }
+  .doc-section p { font-size: 13.5px; line-height: 1.9; color: var(--text-2); }
+  .doc-section ul.plain { margin: 6px 0 10px; padding-left: 20px; }
+  .doc-section ul.plain li { font-size: 13.5px; line-height: 1.9; color: var(--text-2); margin-bottom: 4px; }
+
+  .tbl {
+    border: 1px solid var(--line-soft);
+    border-radius: 10px;
+    overflow: hidden;
+    margin: 8px 0 14px;
+    background: var(--panel);
+  }
+  .doc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .doc-table th, .doc-table td {
+    padding: 10px 14px;
+    text-align: left;
+    vertical-align: top;
+    line-height: 1.75;
+    color: var(--text-2);
+    border-top: 1px solid var(--line-soft);
+  }
+  .doc-table thead th { border-top: 0; background: var(--panel-alt); color: var(--muted); font-size: 11.5px; font-weight: 650; letter-spacing: .6px; white-space: nowrap; }
+  .doc-table td:first-child { color: var(--text); font-weight: 600; white-space: nowrap; width: 22%; }
+  .doc-table tbody tr { transition: background .12s; }
+  .doc-table tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+
+  .doc-code {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+    background: var(--panel-alt);
+    border: 1px solid var(--line-soft);
+    border-radius: 5px;
+    padding: 1px 6px;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .doc-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--panel-alt);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .doc-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .85; }
+  .chip-red { color: var(--up); border-color: color-mix(in srgb, var(--up) 45%, var(--line)); background: color-mix(in srgb, var(--up) 9%, transparent); }
+  .chip-green { color: var(--down); border-color: color-mix(in srgb, var(--down) 45%, var(--line)); background: color-mix(in srgb, var(--down) 9%, transparent); }
+  .chip-amber { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: var(--amber-soft); }
+  .chip-accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); background: var(--accent-soft); }
+  .chip-watch { color: var(--muted); border-style: dashed; }
+  .no-dot::before { display: none; }
+
+  .state-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 10px 0 6px; }
+  .state-group { border: 1px solid var(--line-soft); border-radius: 12px; padding: 14px 16px 10px; background: linear-gradient(180deg, var(--panel-alt) 0%, transparent 46%); }
+  .sg-title { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 700; letter-spacing: 1.2px; color: var(--muted); text-transform: uppercase; margin-bottom: 8px; }
+  .sg-title em { font-style: normal; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--muted-2); font-size: 11.5px; }
+  .state-list { list-style: none; margin: 0; padding: 0; }
+  .state-list li { display: grid; grid-template-columns: 118px 1fr; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px dashed var(--line-soft); font-size: 12.5px; line-height: 1.7; color: var(--text-2); }
+  .state-list li:first-child { border-top: 0; }
+  .state-list .doc-chip { justify-self: start; }
+
+  .callout {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+    background: var(--accent-soft);
+    border-radius: 10px;
+    padding: 11px 14px;
+    margin: 12px 0 6px;
+    font-size: 13px;
+    line-height: 1.85;
+    color: var(--text-2);
+  }
+  .callout::before { content: "!"; flex: 0 0 auto; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; background: var(--accent); color: var(--panel); font-size: 12px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
+  .callout b { color: var(--text); }
+
+  .verdict-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 8px; }
+  .verdict {
+    --v: var(--muted);
+    position: relative;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--v);
+    border-radius: 10px;
+    padding: 12px 14px 11px 16px;
+    background: var(--panel-alt);
+  }
+  .verdict.v-hot { --v: var(--up); }
+  .verdict.v-mid { --v: var(--amber); }
+  .verdict.v-index { --v: var(--line-today); }
+  .verdict.v-nodir { --v: var(--idx-line); }
+  .verdict.v-bid { --v: var(--muted); }
+  .verdict.v-cool { --v: var(--muted-2); }
+  .verdict.v-unknown { --v: var(--line); border-style: dashed; border-left-style: solid; }
+  .verdict-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .verdict-name { font-size: 14px; font-weight: 700; color: var(--text); }
+  .verdict-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--v); }
+  .verdict-cond { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; color: var(--v); margin-bottom: 5px; line-height: 1.7; }
+  .verdict-desc { font-size: 12.5px; color: var(--muted); line-height: 1.7; }
+  .legend-bar { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; color: var(--muted); padding: 9px 12px; border: 1px dashed var(--line); border-radius: 9px; margin: 4px 0 12px; }
+  .legend-bar b { color: var(--text); font-weight: 650; }
+
+  .formula-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 10px 0 6px; }
+  .formula-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .formula {
+    border: 1px solid var(--line-soft);
+    border-radius: 11px;
+    padding: 12px 14px;
+    background: linear-gradient(160deg, var(--panel-alt) 0%, transparent 90%);
+  }
+  .formula-k { font-size: 11px; font-weight: 700; letter-spacing: 1px; color: var(--accent); text-transform: uppercase; margin-bottom: 7px; }
+  .formula-v { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13.5px; color: var(--text); line-height: 1.75; }
+  .formula-s { margin-top: 6px !important; font-size: 12px !important; color: var(--muted) !important; line-height: 1.7; }
+
+  .read-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 10px 0 6px; }
+  .read { border: 1px solid var(--line-soft); border-radius: 10px; padding: 10px 12px; background: var(--panel-alt); }
+  .read-k { font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: .5px; margin-bottom: 4px; }
+  .read-v { font-size: 12.5px; line-height: 1.7; color: var(--text-2); }
+
+  .rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 10px 0 4px; }
+  .rule { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line-soft); border-radius: 11px; padding: 12px 14px; background: var(--panel-alt); }
+  .rule-ico { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 800; color: var(--accent); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); }
+  .rule-b { font-size: 12.8px; line-height: 1.8; color: var(--text-2); }
+  .rule-b b { display: block; color: var(--text); font-size: 13px; margin-bottom: 2px; }
+
+  .doc-foot { color: var(--muted-2); font-size: 12px; text-align: center; margin-top: 30px; line-height: 1.9; }
+  .doc-foot a { color: var(--accent); text-decoration: none; font-weight: 600; }
+
+  .to-top {
+    position: fixed;
+    right: 22px;
+    bottom: 22px;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--accent);
+    text-decoration: none;
+    font-size: 16px;
+    box-shadow: var(--shadow);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(8px);
+    transition: opacity .2s, transform .2s, border-color .15s;
+    z-index: 25;
+  }
+  .to-top.is-on { opacity: 1; pointer-events: auto; transform: translateY(0); }
+  .to-top:hover { border-color: var(--accent); }
+
+  @keyframes docRise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+  html.js .doc-section { animation: docRise .55s cubic-bezier(.2, .7, .2, 1) both; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    html.js .doc-section { animation: none; }
+  }
+  @media print {
+    html.js .doc-section { animation: none !important; }
+    .doc-nav, .to-top { display: none !important; }
+  }
+
+  @media (max-width: 900px) {
+    .state-grid, .verdict-grid, .rule-grid { grid-template-columns: 1fr; }
+    .formula-grid, .formula-grid.two { grid-template-columns: 1fr 1fr; }
+    .read-strip { grid-template-columns: 1fr 1fr; }
+    .hero-art { opacity: .35; }
+  }
+  @media (max-width: 620px) {
+    .doc-top-sub, .doc-top-sep { display: none; }
+    .doc-hero { padding: 24px 18px; }
+    .hero-art { display: none; }
+    .formula-grid, .formula-grid.two { grid-template-columns: 1fr; }
+    .doc-table td:first-child { white-space: normal; width: auto; }
+    .state-list li { grid-template-columns: 104px 1fr; }
+    .tbl { overflow-x: auto; }
+    .doc-table { min-width: 560px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="doc-top">
+  <span class="doc-mark" aria-hidden="true"></span>
+  <span class="doc-top-name">国家队 ETF 资金监测看板</span>
+  <span class="doc-top-sep" aria-hidden="true"></span>
+  <span class="doc-top-sub">面板说明 · 状态与名词解释</span>
+  <a class="doc-back" href="/">← 返回看板</a>
+</header>
+
+<main class="doc-wrap">
+
+  <section class="doc-hero">
+    <span class="hero-eyebrow">Glossary · 面板说明书</span>
+    <h1>读懂每一个状态，<br><span>看明白每一个数字。</span></h1>
+    <p>这份文档解释顶部状态条、收盘复盘横幅、四个区块里出现的状态词、指标与口径。所有读数都是公开行情的推算，不构成投资建议。</p>
+    <div class="hero-pills">
+      <span class="hero-pill"><b>6</b> 类复盘结论</span>
+      <span class="hero-pill"><b>11</b> 个跟踪指数</span>
+      <span class="hero-pill"><b>4</b> 个数据区块</span>
+      <span class="hero-pill">口径 <b>核心池 20 只</b></span>
+      <span class="hero-pill">更新 <b>2026-12-15</b></span>
+    </div>
+    <svg class="hero-art" viewBox="0 0 420 190" fill="none" aria-hidden="true">
+      <g stroke="var(--accent)" stroke-opacity=".55" stroke-width="1.2">
+        <path d="M8 150 L54 138 L96 146 L142 112 L186 122 L230 88 L274 96 L318 62 L362 70 L408 30" />
+      </g>
+      <path d="M8 150 L54 138 L96 146 L142 112 L186 122 L230 88 L274 96 L318 62 L362 70 L408 30 L408 190 L8 190 Z" fill="var(--accent)" fill-opacity=".10" />
+      <g fill="var(--accent)" fill-opacity=".55">
+        <rect x="16" y="132" width="7" height="34" rx="1.5" />
+        <rect x="62" y="118" width="7" height="48" rx="1.5" />
+        <rect x="104" y="128" width="7" height="38" rx="1.5" />
+        <rect x="150" y="96" width="7" height="70" rx="1.5" />
+        <rect x="194" y="104" width="7" height="62" rx="1.5" />
+        <rect x="238" y="76" width="7" height="90" rx="1.5" />
+        <rect x="282" y="86" width="7" height="80" rx="1.5" />
+        <rect x="326" y="52" width="7" height="114" rx="1.5" />
+        <rect x="370" y="60" width="7" height="106" rx="1.5" />
+      </g>
+      <g fill="var(--accent)">
+        <circle cx="142" cy="112" r="4" />
+        <circle cx="230" cy="88" r="4" />
+        <circle cx="408" cy="30" r="5" />
+      </g>
+      <circle cx="408" cy="30" r="12" stroke="var(--accent)" stroke-opacity=".35" />
+    </svg>
+  </section>
+
+  <nav class="doc-nav" aria-label="目录">
+    <a href="#quick" class="is-active">状态速查</a>
+    <a href="#topbar">顶部状态条</a>
+    <a href="#review">收盘复盘</a>
+    <a href="#overview">01 盘中总览</a>
+    <a href="#cards">02 分指数异动</a>
+    <a href="#topup">03 托底信号</a>
+    <a href="#daily">04 日度资金全景</a>
+    <a href="#rules">口径与局限</a>
+  </nav>
+
+  <section class="doc-section reveal" id="quick">
+    <header class="sec-head">
+      <span class="sec-index">00</span>
+      <div>
+        <h2>状态速查表</h2>
+        <p class="sec-kicker">States at a glance</p>
+      </div>
+    </header>
+    <p class="sec-lead">看板上出现的每一个状态词都在这里，按出现位置分组。遇到看不懂的标签先查这一节。</p>
+
+    <div class="state-grid">
+      <div class="state-group">
+        <div class="sg-title">顶部徽标 <em>meta.mode_label</em></div>
+        <ul class="state-list">
+          <li><span class="doc-chip chip-accent">盘中快照</span><span>交易时段（09:30–11:30、13:00–15:00）的实时读数</span></li>
+          <li><span class="doc-chip">午间休市</span><span>11:30–13:00 期间，数据停在上午收盘</span></li>
+          <li><span class="doc-chip">盘前</span><span>交易日 09:30 之前</span></li>
+          <li><span class="doc-chip chip-amber">收盘复盘</span><span>收盘后，或手里还是上一交易日的数据</span></li>
+          <li><span class="doc-chip">加载中</span><span>首屏占位，基础信息返回后立刻替换</span></li>
+          <li><span class="doc-chip chip-red">offline</span><span>基础信息接口不可用，页面处于离线兜底</span></li>
+        </ul>
+      </div>
+
+      <div class="state-group">
+        <div class="sg-title">顶部工具区</div>
+        <ul class="state-list">
+          <li><span class="doc-chip chip-accent">下次刷新</span><span>每 60 秒自动重拉全部接口的倒计时 <span class="doc-code">mm:ss</span></span></li>
+          <li><span class="doc-chip chip-accent">刷新中</span><span>倒计时归零、正在并行重拉 8 个接口</span></li>
+          <li><span class="doc-chip">主题：跟随系统</span><span>点一下循环切换：跟随系统 → 浅色 → 深色</span></li>
+        </ul>
+      </div>
+
+      <div class="state-group">
+        <div class="sg-title">分指数卡片 · 底部灯 <em>三态</em></div>
+        <ul class="state-list">
+          <li><span class="doc-chip chip-red">亮灯</span><span>此刻仍在「最后一次触发」后的 5 分钟保持期内</span></li>
+          <li><span class="doc-chip chip-amber">今日触发</span><span>当日触发过异动，但已超过保持期（复盘用）</span></li>
+          <li><span class="doc-chip">未触发</span><span>当日没有任何 5 分钟桶同时过倍数与 z 门槛</span></li>
+        </ul>
+      </div>
+
+      <div class="state-group">
+        <div class="sg-title">分指数卡片 · 方向 chip <em>四态</em></div>
+        <ul class="state-list">
+          <li><span class="doc-chip chip-red">放量·同向</span><span>峰值倍数 ≥ 8.0×，且主动净买入 &gt; 0</span></li>
+          <li><span class="doc-chip chip-amber">放量·方向不对</span><span>峰值倍数 ≥ 8.0×，但主动净买入 ≤ 0（更像换手或出货）</span></li>
+          <li><span class="doc-chip">放量·方向未知</span><span>放量过阈值，但缺少外盘 / 内盘数据</span></li>
+          <li><span class="doc-chip">未放量</span><span>峰值倍数没到放量阈值</span></li>
+        </ul>
+      </div>
+
+      <div class="state-group">
+        <div class="sg-title">分指数卡片 · 标记</div>
+        <ul class="state-list">
+          <li><span class="doc-chip chip-watch">仅观察池</span><span>该指数下没有核心池标的，退回用观察池标的聚合（中证A500）</span></li>
+          <li><span class="doc-chip">份额源未日更</span><span>份额字段不可信，净申赎数字被隐藏（不是没有申赎）</span></li>
+          <li><span class="doc-chip">峰值 / 最新桶</span><span>收盘后大数字显示当日最大桶倍数；盘中显示最近一个完整桶</span></li>
+        </ul>
+      </div>
+
+      <div class="state-group">
+        <div class="sg-title">托底信号 / 盘中总览</div>
+        <ul class="state-list">
+          <li><span class="doc-chip chip-accent">托底日</span><span>核心池单日合计净申赎超过 100 亿元的交易日</span></li>
+          <li><span class="doc-chip">跨期样本</span><span>快照缺口导致跨多个交易日的差额，不计入托底日、不进柱状图</span></li>
+          <li><span class="doc-chip">无剔除区间</span><span>托底日样本没有剔除任何集中申购 / 赎回的特殊区间</span></li>
+          <li><span class="doc-chip">放量日 / 常态日</span><span>近 20 个交易日里成交额最高 / 最低的 5 天（15 分钟对照图）</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc-section reveal" id="topbar">
+    <header class="sec-head">
+      <span class="sec-index">A</span>
+      <div>
+        <h2>顶部状态条</h2>
+        <p class="sec-kicker">Topbar</p>
+      </div>
+    </header>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>字段</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td>徽标</td><td>页面状态：盘中快照 / 午间休市 / 盘前 / 收盘复盘 / offline。首屏加载时先显示「加载中」，拿到基础信息后立刻变成正式文案。由服务端 <span class="doc-code">mode_label</span> 统一给出。</td></tr>
+          <tr><td>副标签</td><td>徽标右侧：盘中显示「盘中」；其它状态显示「数据截至 HH:MM」，即分钟数据的最后一分钟。</td></tr>
+          <tr><td>交易日</td><td>当前展示的数据所属交易日。</td></tr>
+          <tr><td>市场状态</td><td>盘前 / 盘中 / 午休 / 收盘，按服务端本地时钟（Asia/Shanghai）推导，不查交易日历。</td></tr>
+          <tr><td>核心池</td><td>核心监测池 20 只 ETF（总览合计、托底信号、指数卡片都用这个口径）。另有 4 只观察池标的，合计 24 只，覆盖 11 类跟踪指数。</td></tr>
+          <tr><td>今日成交额</td><td>核心池 20 只当日累计成交额（亿元）。盘中是到当前时刻的累计。</td></tr>
+          <tr><td>对 20 日均额</td><td>今日成交额 ÷ 过去 20 个交易日日均成交额，全天对全天的粗比，用来看今天是缩量还是放量。它不是卡片上的「倍数」。</td></tr>
+          <tr><td>数据时间</td><td>服务端生成本次数据的时间，每次刷新会更新。</td></tr>
+          <tr><td>下次刷新</td><td>页面每 60 秒自动重拉全部接口的倒计时；归零后进入「刷新中」。后端响应缓存 20 秒，采集器在交易时段每 5 分钟更新数据库，新数据最长约 5–6 分钟体现。</td></tr>
+          <tr><td>主题</td><td>右上角按钮循环切换：跟随系统 → 浅色 → 深色，记录在浏览器本地。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout"><span>状态判定用的是<b>服务器时钟</b>，不是交易日历。节假日打开会看到「盘中快照」，但交易日字段仍停在上一个交易日，两者对照即可识别。</span></div>
+  </section>
+
+  <section class="doc-section reveal" id="review">
+    <header class="sec-head">
+      <span class="sec-index">B</span>
+      <div>
+        <h2>收盘复盘横幅</h2>
+        <p class="sec-kicker">Close review</p>
+      </div>
+    </header>
+    <p class="sec-lead">徽标为「收盘复盘」时出现在顶部状态条下方，用全天成交额和主动净买入给出一个结论。盘中（盘中快照）时不显示，避免被误读成结论。</p>
+
+    <h3>结论的六种状态</h3>
+    <div class="legend-bar">
+      <span><b>R</b> = 今日成交额 ÷ 20 日均额</span>
+      <span><b>N</b> = 主动净买入合计（核心池）</span>
+      <span><b>L</b> = 大盘系净买入</span>
+      <span><b>S</b> = 中小盘系净买入</span>
+    </div>
+    <div class="verdict-grid">
+      <div class="verdict v-hot">
+        <div class="verdict-top"><span class="verdict-dot"></span><span class="verdict-name">全面护盘</span></div>
+        <div class="verdict-cond">R ≥ 1.8　且　N &gt; 0</div>
+        <div class="verdict-desc">有量、有方向，量价同向。</div>
+      </div>
+      <div class="verdict v-mid">
+        <div class="verdict-top"><span class="verdict-dot"></span><span class="verdict-name">局部护盘</span></div>
+        <div class="verdict-cond">1.3 ≤ R &lt; 1.8　且　N &gt; 0</div>
+        <div class="verdict-desc">方向偏买，力度不够成强信号。</div>
+      </div>
+      <div class="verdict v-index">
+        <div class="verdict-top"><span class="verdict-dot"></span><span class="verdict-name">守指数、放个股</span></div>
+        <div class="verdict-cond">R &lt; 1.3　且　N &gt; 0　且　L &gt; 0　且　S &lt; 0</div>
+        <div class="verdict-desc">缩量只托权重，中小盘方向相反，个股不管。</div>
+      </div>
+      <div class="verdict v-nodir">
+        <div class="verdict-top"><span class="verdict-dot"></span><span class="verdict-name">放量但方向不对</span></div>
+        <div class="verdict-cond">R ≥ 1.3　且　N ≤ 0</div>
+        <div class="verdict-desc">有量没方向，更像换手或出货；优先级高于「放量即护盘」。</div>
+      </div>
+      <div class="verdict v-bid">
+        <div class="verdict-top"><span class="verdict-dot"></span><span class="verdict-name">有买盘、没护盘</span></div>
+        <div class="verdict-cond">R &lt; 1.3　且　N &gt; 0，且不满足「守指数、放个股」</div>
+        <div class="verdict-desc">有零星承接，但没放量，谈不上护盘。</div>
+      </div>
+      <div class="verdict v-cool">
+        <div class="verdict-top"><span class="verdict-dot"></span><span class="verdict-name">没人上班</span></div>
+        <div class="verdict-cond">R &lt; 1.3　且　N ≤ 0</div>
+        <div class="verdict-desc">量价都平静。</div>
+      </div>
+      <div class="verdict v-unknown">
+        <div class="verdict-top"><span class="verdict-dot"></span><span class="verdict-name">数据不足</span></div>
+        <div class="verdict-cond">当日成交额基线缺失</div>
+        <div class="verdict-desc">无法判定量价水平。</div>
+      </div>
+    </div>
+    <div class="callout"><span>判定顺序固定：先拦<b>「放量但方向不对」</b>，再看「放量且方向为正」，之后才是分层与其它情形。判定只用核心池口径的指数卡片。</span></div>
+
+    <h3>横幅里的读数</h3>
+    <div class="read-strip">
+      <div class="read"><div class="read-k">右侧虚线框 ×</div><div class="read-v">今日成交额 ÷ 20 日均额，下面小字是两者绝对值（亿元）。</div></div>
+      <div class="read"><div class="read-k">20 日均额倍数</div><div class="read-v">格内标注放量阈值 8.0× 与 z 1.25，是 5 分钟桶打分用的校准值。</div></div>
+      <div class="read"><div class="read-k">主动净买入合计</div><div class="read-v">(外盘 − 内盘) ÷ (外盘 + 内盘) × 成交额，在指数内标的上合计。只反映方向。</div></div>
+      <div class="read"><div class="read-k">触发指数</div><div class="read-v">当日触发过异动的指数与次数。</div></div>
+    </div>
+    <ul class="plain">
+      <li><b>大盘系</b>：沪深300、上证50、上证180、上证180金融、中证800；<b>中小盘系</b>：中证500、中证1000、中证A500、创业板指、科创50、深证100。</li>
+      <li><b>今日亮点</b>：当日放量倍数最大的前 3 个指数；<span class="doc-chip chip-red">同向</span> 主动净买入为正，<span class="doc-chip">方向相反</span> 不为正。</li>
+      <li><b>明日验证条件</b>：按结论类型给出的、可被次日数据证伪的观察点。</li>
+    </ul>
+  </section>
+
+  <section class="doc-section reveal" id="overview">
+    <header class="sec-head">
+      <span class="sec-index">01</span>
+      <div>
+        <h2>盘中总览</h2>
+        <p class="sec-kicker">Intraday overview</p>
+      </div>
+    </header>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>图表 / 字段</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td>核心池 1 分钟成交额</td><td>柱状图，左轴亿元。核心池 20 只 ETF 在每个 1 分钟点的成交额合计。每交易日约 238–240 个分钟点（09:31–11:30、13:01–15:00）。</td></tr>
+          <tr><td>上证综指分时</td><td>折线，右轴点位。与成交额共用同一时间轴。</td></tr>
+          <tr><td>累计成交额 · 同时点对比</td><td>三条累计曲线：今日、上一交易日、过去 20 个交易日同时点均值。「同时点」指同一分钟已走到的累计值；历史基线由 5 分钟桶按分钟折算累计而来，不会出现「拿半天比全天」。</td></tr>
+          <tr><td>15 分钟桶 · 放量日 vs 常态日</td><td>近 20 个交易日中成交额最高的 5 天（放量日）与最低的 5 天（常态日）的平均。每根柱是相邻 3 个 5 分钟桶的合计（15 分钟）；右图是同期上证综指在对应时段的涨跌。</td></tr>
+          <tr><td>样本日期行</td><td>列出当前被选为放量日 / 常态日的具体交易日，方便复核。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="doc-section reveal" id="cards">
+    <header class="sec-head">
+      <span class="sec-index">02</span>
+      <div>
+        <h2>分指数异动</h2>
+        <p class="sec-kicker">Index cards &amp; anomaly score</p>
+      </div>
+    </header>
+    <p class="sec-lead">按 11 类跟踪指数分别看「今天这 5 分钟有没有放量、放量时钱往哪个方向走」。所有打分都在 5 分钟桶上做，点卡片可切换下方指数明细。</p>
+
+    <h3>卡片字段</h3>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>字段</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td>指数名 + N 只 ETF</td><td>参与聚合的 ETF 只数（核心池优先）。</td></tr>
+          <tr><td>仅观察池</td><td>该指数下没有核心池标的（目前是中证A500），退回用观察池标的聚合，读数噪声偏大。</td></tr>
+          <tr><td>大数字 + ×</td><td>放量倍数。收盘后显示「峰值」（当日最大的 5 分钟桶倍数）；盘中显示「最新桶」（最近一个已走完的桶）。</td></tr>
+          <tr><td>5 分钟桶</td><td>当前桶的成交额（亿元）。收盘后即峰值桶的成交额。</td></tr>
+          <tr><td>z 值</td><td>对数正态 z：把成交额取对数后相对历史同桶的标准化偏离，越大越异常。</td></tr>
+          <tr><td>报警次数</td><td>当日该指数触发报警的 5 分钟桶个数。</td></tr>
+          <tr><td>净申赎</td><td>最近一次份额快照推算的净申购 / 净赎回（亿元），T+1 才有。显示「份额源未日更」时表示数据源不可信，不给数字。</td></tr>
+          <tr><td>方向 chip</td><td>用峰值倍数是否达到放量阈值判断是否放量，再看主动净买入符号：同向 / 方向不对 / 方向未知 / 未放量。右侧「净买入 ±XX 亿」按红涨绿跌着色。</td></tr>
+          <tr><td>底部灯</td><td>亮灯 / 今日触发 / 未触发；右侧显示「触发 HH:MM」或「最新桶 HH:MM」。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>四个关键公式</h3>
+    <div class="formula-grid">
+      <div class="formula">
+        <div class="formula-k">倍数</div>
+        <div class="formula-v">该 5 分钟桶成交额 ÷ 同桶 20 日中位数</div>
+        <p class="formula-s">同桶 = 过去 20 个交易日的同一时点桶；每只指数、每个桶分别计算。</p>
+      </div>
+      <div class="formula">
+        <div class="formula-k">z 值</div>
+        <div class="formula-v">( ln 成交额 − 同桶 ln 均值 ) ÷ 同桶标准差</div>
+        <p class="formula-s">分钟成交额右偏厚尾，取对数后再标准化；直接套正态会大量误报。</p>
+      </div>
+      <div class="formula">
+        <div class="formula-k">主动净买入</div>
+        <div class="formula-v">( 外盘 − 内盘 ) ÷ ( 外盘 + 内盘 ) × 成交额</div>
+        <p class="formula-s">逐笔方向推算，只用于判断方向；不是资金净流入，也不是基金申赎。</p>
+      </div>
+    </div>
+
+    <h3>名词与算法</h3>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>名词</th><th>解释</th></tr></thead>
+        <tbody>
+          <tr><td>5 分钟桶</td><td>把每个交易日切成 48 个 5 分钟桶，标签用桶末时刻（09:35 … 11:30、13:05 … 15:00）。所有异动打分都在桶上做：1 分钟额约为桶的 1/5，直接比会系统性低估倍数。尚未走完的桶（不足 5 个分钟点）不参与打分。</td></tr>
+          <tr><td>20 日基准（同桶中位数）</td><td>该指数在过去 20 个交易日同一时点桶成交额的中位数。指数明细图里的灰色虚线，画在右侧偏移轴。</td></tr>
+          <tr><td>放量阈值（校准）</td><td>倍数 ≥ 8.0 且 z ≥ 1.25 才算报警（交集）。数值来自 20 个交易日逐日回放校准（召回 71.2%、日均亮灯事件约 6.35 次），不是理论概率。配置在 <span class="doc-code">quant/config.json</span>。</td></tr>
+          <tr><td>屏蔽窗口</td><td>开盘桶 09:35（含 09:30–09:35 开盘脉冲）与收盘桶 15:00（含尾盘竞价）不触发报警，但柱子照画、照统计。</td></tr>
+          <tr><td>最小成交额门槛</td><td>桶成交额低于 0.1 亿元的，即使倍数很高也不报警——小体量标的的倍数噪声大。</td></tr>
+          <tr><td>亮灯 5 分钟保持</td><td>最后一次触发后亮灯保留 5 分钟再复位（由后端 <span class="doc-code">alert_state</span> 直接给出）；「今日触发」标记保留全天用于复盘。</td></tr>
+          <tr><td>红标</td><td>指数明细图上的标记点，显示触发的时间与倍数（如「14:20 · 13.95×」），全天保留。</td></tr>
+          <tr><td>明细图三条轴</td><td>左轴「亿元」：1 分钟成交额柱 + 5 分钟桶成交额线；右轴「点」：指数分时；右侧偏移轴「亿」：20 日基准虚线。按时间标签对齐，不按下标截断。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="doc-section reveal" id="topup">
+    <header class="sec-head">
+      <span class="sec-index">03</span>
+      <div>
+        <h2>托底信号</h2>
+        <p class="sec-kicker">T+1 net subscription</p>
+      </div>
+    </header>
+    <p class="sec-lead">盘中看量价，盘后看份额。这一块用 T+1 的份额快照估算核心池每天被净申购 / 净赎回了多少钱。</p>
+
+    <div class="formula-grid two">
+      <div class="formula">
+        <div class="formula-k">净申赎（估算）</div>
+        <div class="formula-v">( 本日份额 − 上一快照份额 ) × 收盘价</div>
+        <p class="formula-s">正数为净申购、负数为净赎回；净值用收盘价近似（ETF 折溢价通常 &lt; 0.5%）。不是基金公司公布的申赎数据。</p>
+      </div>
+      <div class="formula">
+        <div class="formula-k">托底日门槛</div>
+        <div class="formula-v">核心池单日合计净申赎 &gt; 100 亿元</div>
+        <p class="formula-s">柱状图上描边高亮；样本较少，仅作历史参照，不代表官方认定。</p>
+      </div>
+    </div>
+
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>字段 / 名词</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td>日度净申赎柱</td><td>核心池 20 只 ETF 当日净申赎合计（亿元）。红正绿负；描边高亮的是托底日；虚线是 100 亿门槛。</td></tr>
+          <tr><td>托底日样本</td><td>满足托底日条件的天数。会随份额快照天数增长。</td></tr>
+          <tr><td>覆盖 N 个交易日 / 口径 core_20</td><td>当前纳入的份额快照天数；口径为核心池 20 只。</td></tr>
+          <tr><td>跨期样本</td><td>相邻两次份额快照之间隔了多个交易日（快照缺口）产生的累计差额。只作提示：不计入托底日，也不进柱状图，因为它不是单日数据。</td></tr>
+          <tr><td>份额快照 / 快照滞后 N 个交易日</td><td>最近一次可用的收盘份额快照日期；滞后 = 它相对最新交易日晚几个交易日（T+1 正常为 1）。</td></tr>
+          <tr><td>份额源未日更</td><td>同一市场（沪 / 深）≥ 70% 的标的两日份额完全相同，判为行情商份额字段没有按日更新，此时警告并隐藏净申赎数字——不能把它当成「没有申赎」。</td></tr>
+          <tr><td>无剔除区间</td><td>托底日样本没有剔除任何集中申购 / 集中赎回的特殊区间；若配置了剔除区间会列出起止日期与原因。</td></tr>
+          <tr><td>单只产品明细表</td><td>列：代码、名称、市场、跟踪指数、份额变化（亿份）、净申赎（亿元）、规模（亿元）。点击表头可排序；正负按红涨绿跌着色。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="doc-section reveal" id="daily">
+    <header class="sec-head">
+      <span class="sec-index">04</span>
+      <div>
+        <h2>日度资金全景</h2>
+        <p class="sec-kicker">Daily panorama</p>
+      </div>
+    </header>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>图表 / 字段</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td>核心池成交额 / 上证综指</td><td>柱为每日核心池成交额（左轴，亿元），线为上证综指收盘（右轴，点）。自 2023-10 起约 770 个交易日，支持滚轮缩放。</td></tr>
+          <tr><td>净流入线（金色，红绿点）</td><td>与托底信号同一口径的日度净申赎。只有存在份额快照的约 15 个交易日有值，其余日期为空，图上只连成一小段。</td></tr>
+          <tr><td>按跟踪指数拆分的逐日净申赎</td><td>行 = 11 类跟踪指数，列 = 有份额快照的交易日，单元格 = 当日净申赎（亿元），红正绿负。中证A500 按观察池口径纳入。含「月合计」列与「当日合计」行，当日合计与托底信号口径一致。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="doc-section reveal" id="rules">
+    <header class="sec-head">
+      <span class="sec-index">§</span>
+      <div>
+        <h2>口径与局限</h2>
+        <p class="sec-kicker">Caveats &amp; disclaimer</p>
+      </div>
+    </header>
+    <div class="rule-grid">
+      <div class="rule">
+        <span class="rule-ico">≠</span>
+        <div class="rule-b"><b>放量 ≠ 护盘</b>放量只说明交易活跃度突变；必须配合主动净买入为正才更像承接。公开行情无法识别买方身份。</div>
+      </div>
+      <div class="rule">
+        <span class="rule-ico">≠</span>
+        <div class="rule-b"><b>主动净买入 ≠ 资金净流入 ≠ 基金申赎</b>它只是外盘 / 内盘的逐笔方向推算，不含大宗与协议转让，会被 ETF 一二级套利对冲稀释。</div>
+      </div>
+      <div class="rule">
+        <span class="rule-ico">≈</span>
+        <div class="rule-b"><b>净申赎是估算</b>由份额变化 × 收盘价推算，份额数据 T+1，且可能遇到行情商未日更；不是基金公司披露的申赎数据。</div>
+      </div>
+      <div class="rule">
+        <span class="rule-ico">!</span>
+        <div class="rule-b"><b>名单是历史标签</b>24 只标的来自汇金历史持仓池（2025 年报前十大持有人披露），不代表当前持仓。</div>
+      </div>
+      <div class="rule">
+        <span class="rule-ico">◷</span>
+        <div class="rule-b"><b>更新节奏</b>采集器在每个交易日 08:55–16:10 每 5 分钟重建数据库；页面每 60 秒自动重拉；后端响应缓存 20 秒。</div>
+      </div>
+      <div class="rule">
+        <span class="rule-ico">⌁</span>
+        <div class="rule-b"><b>不查交易日历</b>盘中 / 收盘状态与采集时段只按工作日与本地时钟判断，法定节假日不识别。</div>
+      </div>
+      <div class="rule">
+        <span class="rule-ico">⌘</span>
+        <div class="rule-b"><b>数据来源</b>腾讯快照（外盘 / 内盘 / 份额）＋ 新浪 K 线（分钟 / 日线）＋ 东财兜底 ＋ 项目自带的 15 天份额快照。全部为免费公开行情接口。</div>
+      </div>
+      <div class="rule">
+        <span class="rule-ico">※</span>
+        <div class="rule-b"><b>免责声明</b>全部为公开行情数据推算，不构成任何投资建议或对机构交易的确认。</div>
+      </div>
+    </div>
+  </section>
+
+  <p class="doc-foot">国家队 ETF 资金监测看板 · 面板说明<br><a href="/">← 返回看板</a></p>
+</main>
+
+<a class="to-top" id="toTop" href="#top" aria-label="回到顶部">↑</a>
+
+<script>
+(function () {
+  document.documentElement.classList.add('js');
+  var mode = 'auto';
+  try {
+    var stored = window.localStorage.getItem('ntd-theme');
+    if (stored === 'light' || stored === 'dark' || stored === 'auto') mode = stored;
+  } catch (e) {}
+  var mq = window.matchMedia('(prefers-color-scheme: dark)');
+  function apply() {
+    var resolved = mode === 'auto' ? (mq.matches ? 'dark' : 'light') : mode;
+    document.documentElement.dataset.theme = resolved;
+  }
+  apply();
+  if (mq.addEventListener) mq.addEventListener('change', apply);
+
+  var sections = Array.prototype.slice.call(document.querySelectorAll('.doc-section'));
+  var links = Array.prototype.slice.call(document.querySelectorAll('.doc-nav a'));
+  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  if (!reduce) {
+    sections.forEach(function (s, i) { s.style.animationDelay = (0.04 * i) + 's'; });
+  }
+
+  function setActive(id) {
+    links.forEach(function (a) {
+      a.classList.toggle('is-active', a.getAttribute('href') === '#' + id);
+    });
+  }
+  links.forEach(function (a) {
+    a.addEventListener('click', function () { setActive(a.getAttribute('href').slice(1)); });
+  });
+
+  var top = document.getElementById('toTop');
+  function onScroll() {
+    if (top) top.classList.toggle('is-on', window.scrollY > 520);
+    var mark = window.scrollY + 150;
+    var current = sections.length ? sections[0].id : '';
+    sections.forEach(function (s) {
+      if (s.getBoundingClientRect().top + window.scrollY <= mark) current = s.id;
+    });
+    setActive(current);
+  }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+  if (top) {
+    top.addEventListener('click', function (e) {
+      e.preventDefault();
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+  }
+})();
+</script>
+</body>
+</html>

@@ -1179,3 +1179,7 @@ html[data-theme="dark"] .warn::before { color: #F5D06F; }
 @media (max-width: 420px) {
   .cards { grid-template-columns: 1fr; }
 }
+
+.topbar-tools { display: flex; align-items: center; gap: 8px; }
+
+.btn-help { text-decoration: none; display: inline-flex; align-items: center; }

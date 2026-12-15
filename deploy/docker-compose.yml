@@ -7,10 +7,16 @@
 #
 # 想换成域名 + 自动 HTTPS：在 deploy/.env 里写 SITE_ADDRESS=你的域名，并取消下面
 # caddy 的 80/443 端口注释。
+#
+# 用 GHCR 上已发布的镜像（不本地构建）：
+#   ET_IMAGE=ghcr.io/sulele89757/etf-dashbord ET_TAG=latest docker compose pull app collector
+#   ET_IMAGE=ghcr.io/sulele89757/etf-dashbord ET_TAG=latest docker compose up -d --no-build
 name: etf-dashboard
 
 services:
   app:
+    # 本地 --build 时构建并打成这个名字；设了 ET_IMAGE/ET_TAG 则直接使用远端镜像
+    image: ${ET_IMAGE:-etf-dashboard}:${ET_TAG:-latest}
     build:
       context: ..
       dockerfile: deploy/Dockerfile
@@ -32,6 +38,7 @@ services:
 
   # 交易时段每 5 分钟重采集一次；采集失败会保留旧库，不会把页面打空
   collector:
+    image: ${ET_IMAGE:-etf-dashboard}:${ET_TAG:-latest}
     build:
       context: ..
       dockerfile: deploy/Dockerfile

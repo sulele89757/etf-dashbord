@@ -138,6 +138,37 @@ rm ../data/dashboard.db && docker compose restart app     # 强制重新采集
 
 数据落在宿主机 `../data`（容器重建不丢），备份用 `python scripts/backup_db.py` 挂定时任务。
 
+### 发布镜像（GitHub Actions → GHCR）
+
+工作流文件：`.github/workflows/docker-publish.yml`，只需 push 即可触发，无需任何额外配置。
+
+| 触发 | 产物 |
+| --- | --- |
+| push 到 `main` | `ghcr.io/<owner>/<repo>:latest` |
+| push 任意 tag（如 `v0.1.0`） | `ghcr.io/<owner>/<repo>:v0.1.0`（tag 名原样作镜像标签，**不会移动 latest**） |
+
+```bash
+# 发版：主分支更新 → latest
+git push origin main
+
+# 发版：打 tag → 同名镜像标签
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+镜像同时构建 `linux/amd64` 与 `linux/arm64`。首次发布后到仓库的 Packages 页面确认包可见性
+（默认私有：要么改成 Public，要么使用者先 `docker login ghcr.io`）。
+
+使用已发布的镜像（不本地构建）：
+
+```bash
+cd deploy
+ET_IMAGE=ghcr.io/<owner>/<repo> ET_TAG=latest docker compose pull app collector
+ET_IMAGE=ghcr.io/<owner>/<repo> ET_TAG=latest docker compose up -d --no-build
+```
+
+说明：本仓库 origin 为 `sulele89757/etf-dashbord`，对应镜像名 `ghcr.io/sulele89757/etf-dashbord`。
+若在 GitHub 上把仓库改名，工作流里的 `github.repository` 会自动跟随，无需改文件。
+
 ## 已知问题与注意事项
 
 1. **名单是历史标签，不是当前持仓。** 24 只标的来自 2025 年报前十大持有人中的汇金历史持仓池；2026 年起多数已跌破匿名披露门槛，真实持仓不可验证。

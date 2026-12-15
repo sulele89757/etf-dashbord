@@ -6,6 +6,11 @@
 
 ### 新增
 
+- GitHub Actions 镜像发布工作流 `.github/workflows/docker-publish.yml`：push `main` 推
+  `ghcr.io/<owner>/<repo>:latest`，push tag 推同名标签（不打 tag 不移动 latest），
+  多架构 `linux/amd64` + `linux/arm64`，带 gha 缓存。
+- `deploy/docker-compose.yml` 支持 `ET_IMAGE` / `ET_TAG` 环境变量：默认本地构建，设置后可直接
+  拉取 GHCR 镜像运行（`docker compose up -d --no-build`）。
 - 容器化一条命令启动：`docker compose up -d --build` 即可打开页面，无需预先生成口令哈希、
   无需预先准备数据库（app 首次启动自动采集）。新增 `deploy/entrypoint.sh`、`deploy/up.ps1`、
   `deploy/up.sh`、`.dockerignore`；collector 加交易时段守卫（08:55–16:10 才采集）。

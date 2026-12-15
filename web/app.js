@@ -137,7 +137,7 @@ function legendBase(p, data) {
   return {
     data: data,
     top: 0,
-    right: 0,
+    left: 0,
     itemWidth: 10,
     itemHeight: 8,
     itemGap: 10,
@@ -472,7 +472,7 @@ function renderOverview() {
   inst.setOption(
     {
       animation: false,
-      grid: { left: 6, right: 6, top: 34, bottom: 2, containLabel: true },
+      grid: { left: 6, right: 6, top: 58, bottom: 2, containLabel: true },
       legend: legendBase(p, ['核心池成交额', '上证综指']),
       tooltip: tooltipBase(p),
       xAxis: Object.assign({}, axisBase(p), {
@@ -545,7 +545,7 @@ function renderOverview() {
   cum.setOption(
     {
       animation: false,
-      grid: { left: 6, right: 26, top: 34, bottom: 2, containLabel: true },
+      grid: { left: 6, right: 26, top: 58, bottom: 2, containLabel: true },
       legend: legendBase(p, ['今日', '上一交易日', '20 日同时点均值']),
       tooltip: tooltipBase(p),
       xAxis: Object.assign({}, axisBase(p), {
@@ -680,7 +680,7 @@ function renderCompare() {
   a.setOption(
     {
       animation: false,
-      grid: { left: 6, right: 22, top: 34, bottom: 2, containLabel: true },
+      grid: { left: 6, right: 22, top: 58, bottom: 2, containLabel: true },
       legend: legendBase(p, ['放量日', '常态日']),
       tooltip: tooltipBase(p),
       xAxis: compareAxis(),
@@ -699,7 +699,7 @@ function renderCompare() {
   b.setOption(
     {
       animation: false,
-      grid: { left: 6, right: 22, top: 34, bottom: 2, containLabel: true },
+      grid: { left: 6, right: 22, top: 58, bottom: 2, containLabel: true },
       legend: legendBase(p, ['放量日', '常态日']),
       tooltip: tooltipBase(p),
       xAxis: compareAxis(),
@@ -925,7 +925,7 @@ function renderIndexChart() {
   inst.setOption(
     {
       animation: false,
-      grid: { left: 48, right: 106, top: 34, bottom: 24, containLabel: false },
+      grid: { left: 48, right: 106, top: 58, bottom: 24, containLabel: false },
       legend: legendBase(p, ['1 分钟成交额', '5 分钟桶成交额', '同桶中位数', '指数分时']),
       tooltip: tooltipBase(p),
       xAxis: Object.assign({}, axisBase(p), {
@@ -1280,11 +1280,20 @@ function renderDaily() {
       netDays + ' 个交易日有份额快照';
   }
 
+  const months = [];
+  dates.forEach(function (dt) {
+    const m = dt.slice(0, 7);
+    if (months[months.length - 1] !== m) months.push(m);
+  });
+  const dailyDom = document.getElementById('chartDaily');
+  const maxTicks = Math.max(4, Math.floor((dailyDom ? dailyDom.clientWidth : 1200) / 84));
+  const monthStep = Math.max(1, Math.ceil(months.length / maxTicks));
+
   const inst = chart('chartDaily');
   inst.setOption(
     {
       animation: false,
-      grid: { left: 6, right: 8, top: 34, bottom: 40, containLabel: true },
+      grid: { left: 6, right: 8, top: 58, bottom: 40, containLabel: true },
       legend: legendBase(p, ['核心池成交额', '净流入', '上证综指']),
       tooltip: tooltipBase(p),
       xAxis: Object.assign({}, axisBase(p), {
@@ -1294,7 +1303,10 @@ function renderDaily() {
         axisLabel: Object.assign({}, axisBase(p).axisLabel, {
           fontSize: 10,
           interval: function (idx) {
-            return idx === 0 || dates[idx].slice(0, 7) !== dates[idx - 1].slice(0, 7);
+            if (idx === 0) return true;
+            const m = dates[idx].slice(0, 7);
+            if (m === dates[idx - 1].slice(0, 7)) return false;
+            return months.indexOf(m) % monthStep === 0;
           },
           formatter: function (v) {
             return v.slice(0, 7);

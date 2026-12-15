@@ -6,6 +6,9 @@
 
 ### 新增
 
+- 容器化一条命令启动：`docker compose up -d --build` 即可打开页面，无需预先生成口令哈希、
+  无需预先准备数据库（app 首次启动自动采集）。新增 `deploy/entrypoint.sh`、`deploy/up.ps1`、
+  `deploy/up.sh`、`.dockerignore`；collector 加交易时段守卫（08:55–16:10 才采集）。
 - 免费数据源采集层：`ingest/source_sina.py`（5 分钟 / 1 分钟 / 日线，含真实成交额）、
   `ingest/source_tencent.py`（快照：外盘内盘、规模、总份额）、`ingest/source_eastmoney.py`（兜底 K 线）。
 - `ingest/build_db.py`：36 个标的（24 只 ETF + 12 个指数）全量落库，写入临时库后

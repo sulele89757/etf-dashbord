@@ -1,0 +1,9 @@
+# 构建上下文排除项：镜像里不需要这些，排除后构建更快、体积更小
+data
+.playwright
+**/__pycache__
+*.pyc
+.env
+deploy/.env
+deploy/up.sh
+deploy/up.ps1

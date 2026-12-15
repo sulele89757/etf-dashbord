@@ -127,6 +127,29 @@ etf_snapshot 24 / etf_share 336 / index_daily 9276 / index_minute5 12276 / index
 
 ## 六、启动方式
 
+### 容器化（推荐，一条命令）
+
+```bash
+cd deploy
+docker compose up -d --build     # 打开 http://localhost:8080，口令见 deploy/.env
+```
+
+实测记录（2026-12-14，Docker 29.10.1 / Compose v5.8.1）：
+
+| 验证项 | 结果 |
+| --- | --- |
+| 无 `.env` 直接 `up` | 通过（口令走默认值，不报错） |
+| `pwsh deploy/up.ps1` 自动生成随机口令 | 通过（写入 `deploy/.env`，脚本打印口令） |
+| 镜像构建 | 通过，pip 走清华镜像约 9 秒；`tzdata` 安装后容器时区为 Asia/Shanghai |
+| 三容器启动顺序 | 通过，caddy 等 app 健康检查通过后才起（`service_healthy`） |
+| 无口令访问 | `401`（BasicAuth 生效） |
+| 带口令访问 | `/api/meta` 200、`/` 200（7569 B）、`/static/app.js` 200（56276 B） |
+| **冷启动**（删掉 `data/dashboard.db` 后重启） | 通过：entrypoint 检测到缺库 → 容器内自动采集 45 秒 → 发布 → 服务 healthy |
+| 容器内采集（collector 同一条命令） | 通过，行数与宿主机一致（24 / 17814 / 24552 / 7200 / 360 …） |
+| 交易时段守卫 | collector 在 17:2x 不触发采集（仅交易日 08:55–16:10 运行） |
+
+### 本地直跑（开发调试）
+
 ```powershell
 cd etf-dashboard
 python -m ingest.build_db          # 采集（已有库可跳过）

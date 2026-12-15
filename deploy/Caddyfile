@@ -1,12 +1,11 @@
-# Caddy 站点配置：自动申请 Let's Encrypt 证书 + HTTP BasicAuth 口令
+# Caddy 站点配置
 #
-# 口令哈希生成方式（任选其一）：
-#   docker compose run --rm caddy caddy hash-password --plaintext '你的密码'
-#   caddy hash-password --plaintext '你的密码'
-# 把输出写进 deploy/.env 的 BASIC_AUTH_HASH（含 $ 符号，注意用单引号包裹）
+# 两条使用路径：
+# 1) 默认（SITE_ADDRESS=:8080）→ 纯 HTTP，浏览器直接访问 http://主机:8080
+# 2) SITE_ADDRESS=你的域名 + 映射 80/443 → 自动申请 Let's Encrypt 证书，走 HTTPS
 #
-# 若服务器在境内且未备案：把 SITE_ADDRESS 改成 ":8443"，并把 compose 的端口映射
-# 改成 "8443:8443"，此时不申请证书，用 http://域名:8443 访问。
+# BasicAuth 的哈希不写在这里：compose 里 caddy 启动时会用 BASIC_AUTH_PASSWORD
+# 现算哈希并导出成环境变量 BASIC_AUTH_HASH，下面直接引用。
 
 {$SITE_ADDRESS} {
 	encode gzip zstd
@@ -21,7 +20,6 @@
 	}
 
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"
 		-Server

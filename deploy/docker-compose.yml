@@ -1,58 +1,88 @@
-# 一键部署：app（看板）+ collector（定时采集）+ caddy（HTTPS + 口令）
-# 首次使用前请先创建 deploy/.env（参照 deploy/.env.example）并生成口令哈希。
+# 一条命令启动：docker compose up -d --build
+#
+# 不需要预先创建 .env、不需要先生成口令哈希、不需要事先有数据库：
+#   - 口令：caddy 启动时用 BASIC_AUTH_PASSWORD 现算哈希（默认 etf-dashboard，请改）
+#   - 数据：app 容器首次启动自动采集一次（约 45 秒）
+#   - 暴露：默认只映射 8080（纯 HTTP），避免与本机 80/443 上的其它站点冲突
+#
+# 想换成域名 + 自动 HTTPS：在 deploy/.env 里写 SITE_ADDRESS=你的域名，并取消下面
+# caddy 的 80/443 端口注释。
+name: etf-dashboard
+
 services:
   app:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    container_name: ntd-app
+    container_name: etf-app
     restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
     volumes:
+      # 数据库落宿主机，容器重建不丢数据
       - ../data:/app/data
     expose:
       - "8770"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8770/api/meta',timeout=10)"]
-      interval: 60s
-      timeout: 15s
-      retries: 3
-      start_period: 20s
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
 
-  # 盘中每 5 分钟重新采集一次；采集失败会保留旧库，不会把页面打空
+  # 交易时段每 5 分钟重采集一次；采集失败会保留旧库，不会把页面打空
   collector:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    container_name: ntd-collector
+    container_name: etf-collector
     restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_started
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ../data:/app/data
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         while true; do
-          python -m ingest.build_db || echo "[collector] build failed, keep old db"
+          dow=$$(date +%u); hhmm=$$(date +%H%M)
+          if [ "$$dow" -le 5 ] && [ "$$hhmm" -ge 0855 ] && [ "$$hhmm" -le 1610 ]; then
+            python -m ingest.build_db || echo "[collector] 采集失败，保留旧库"
+          fi
           sleep 300
         done
 
   caddy:
     image: caddy:2.8
-    container_name: ntd-caddy
+    container_name: etf-caddy
     restart: unless-stopped
     depends_on:
-      - app
+      app:
+        condition: service_healthy
     ports:
-      - "80:80"
-      - "443:443"
+      # 默认只开 8080（纯 HTTP，无证书、无备案要求）
+      - "8080:8080"
+      # 用域名 + 自动 HTTPS 时取消下面两行的注释
+      # - "80:80"
+      # - "443:443"
     environment:
-      # 站点地址：有域名写域名；境内未备案可写 ":8443" 并自行映射端口
-      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      # 留空则用 :8080（HTTP）；写域名则自动申请证书
+      SITE_ADDRESS: ${SITE_ADDRESS:-:8080}
       BASIC_AUTH_USER: ${BASIC_AUTH_USER:-viewer}
-      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?请先在 deploy/.env 里填 BASIC_AUTH_HASH}
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-etf-dashboard}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    # 启动时把明文口令现算成哈希，交给 Caddyfile 使用（省掉手工生成哈希这一步）
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        export BASIC_AUTH_HASH="$$(caddy hash-password --plaintext "$$BASIC_AUTH_PASSWORD")"
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
 
 volumes:
   caddy_data:

@@ -335,7 +335,8 @@ def main() -> None:
         ("benchmark_name", BENCHMARK[1]),
         ("index_map", json.dumps(INDEX_MAP, ensure_ascii=False)),
         ("share_history_rows", str(share_rows)),
-        ("sources", "腾讯 qt.gtimg.cn / 东财 push2his / skill 份额快照历史"),
+        ("sources", "腾讯 qt.gtimg.cn（快照）/ 新浪 K 线（分钟与日线）/ 东财 K 线（兜底）/ "
+                    "项目自带份额快照 assets/share_history"),
         ("disclaimer",
          "全部为公开行情数据推算：放量只代表交易活跃度突变，主动净买入是逐笔方向推算而非资金流入；"
          "份额为 T+1 快照且需过可信度自检；名单是汇金历史持仓池，不代表当前持仓。不构成投资建议。"),

@@ -85,25 +85,58 @@ pwsh scripts/run.ps1
 完整的接口字段见 [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md)，
 算法与回测结论见 `docs/ALGORITHM.md`、`docs/REPORT_BACKTEST.md`。
 
-## 部署（Docker Compose + Caddy）
+## 部署（一条命令启动）
+
+前置：Docker 24+ 与 Docker Compose v2（Docker Desktop 自带）。
 
 ```bash
 cd deploy
-cp .env.example .env
-
-# 生成口令哈希，写进 .env 的 BASIC_AUTH_HASH
-docker compose run --rm caddy caddy hash-password --plaintext '你的密码'
-
-# 起服务（app + collector + caddy）
 docker compose up -d --build
 ```
 
-- `app` 暴露 `8770`（仅容器网络内），`caddy` 占用 80/443 并自动申请证书。
-- `collector` 每 300 秒重新采集一次；采集失败会保留旧库。
-- 站点地址由 `deploy/.env` 的 `SITE_ADDRESS` 决定：
-  - 有域名且 80/443 可用 → 写 `dashboard.example.com`，自动签发证书；
-  - 境内未备案 → 写 `:8443`，把 compose 端口映射改成 `8443:8443`，用 `http://域名:8443` 访问。
-- 数据落在宿主机 `../data`，备份用 `python scripts/backup_db.py` 挂定时任务。
+就这一步，打开 <http://localhost:8080> 即可，默认口令 `viewer / etf-dashboard`
+（**公网部署前务必改掉**）。
+
+首次启动会自动完成：构建镜像 → app 容器发现没有数据库、自动采集一次（约 45 秒）
+→ caddy 用明文口令现算哈希并启动 → 健康检查通过后对外服务。全程不需要手工生成
+口令哈希，也不需要预先准备数据库。
+
+Windows 上想连随机口令一起自动生成：
+
+```powershell
+pwsh deploy/up.ps1     # 首次运行生成随机口令的 deploy/.env，然后启动
+```
+
+Linux VPS 用 `sh deploy/up.sh`，行为一致。
+
+### 三个容器
+
+| 容器 | 作用 | 说明 |
+| --- | --- | --- |
+| `etf-app` | FastAPI + 静态页面 | 首次启动自动采集；健康检查为 `/api/meta` |
+| `etf-collector` | 定时采集 | 只在**交易日 08:55–16:10** 每 5 分钟跑一次，夜间不打扰数据源；失败保留旧库 |
+| `etf-caddy` | 反代 + BasicAuth | 启动时用 `BASIC_AUTH_PASSWORD` 现算哈希；默认只暴露 8080 |
+
+### 换成域名 + 自动 HTTPS
+
+1. `deploy/.env` 里写 `SITE_ADDRESS=dashboard.example.com`
+2. 取消 `docker-compose.yml` 中 caddy 的 `80:80` / `443:443` 端口注释
+3. `docker compose up -d`
+
+域名解析到本机且 80/443 可达时，Caddy 自动签发证书；境内服务器需先完成 ICP 备案。
+默认只映射 8080，就是为了避开「本机已有站点占用 80/443」这个最常见的启动失败原因。
+
+### 常用运维命令
+
+```bash
+docker compose ps                                        # 状态
+docker compose logs -f app                               # 服务日志
+docker compose down                                      # 停止（保留 data/ 与证书卷）
+docker compose up -d --build                             # 改代码后重建
+rm ../data/dashboard.db && docker compose restart app     # 强制重新采集
+```
+
+数据落在宿主机 `../data`（容器重建不丢），备份用 `python scripts/backup_db.py` 挂定时任务。
 
 ## 已知问题与注意事项
 

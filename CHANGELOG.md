@@ -6,6 +6,11 @@
 
 ### 新增
 
+- 页面数据自动刷新与头部倒计时：每 60 秒重新拉取全部接口，头部「下次刷新」显示 `mm:ss`，
+  刷新期间显示「刷新中」；有区块处于降级状态时退化为整页重载。对应字段 `meta.mode_label` 统一徽标文案。
+- 独立单文件部署产物 `docker-compose.standalone.yml`（仓库根目录）：只拉 GHCR 已发布镜像，
+  不依赖源码与 `deploy/` 目录；三容器（app / collector / caddy）与内联 Caddyfile 全部在一个文件里，
+  `docker compose -f docker-compose.standalone.yml up -d` 即可运行。
 - GitHub Actions 镜像发布工作流 `.github/workflows/docker-publish.yml`：push `main` 推
   `ghcr.io/<owner>/<repo>:latest`，push tag 推同名标签（不打 tag 不移动 latest），
   多架构 `linux/amd64` + `linux/arm64`，带 gha 缓存。
@@ -51,6 +56,12 @@
 
 ### 修复
 
+- 修复头部徽标在「LIVE」与「盘中快照」之间来回闪：删掉静态 HTML 里的 LIVE 占位与 `state.review`
+  未就绪时的 LIVE 兜底，改由 `/api/meta` 的 `mode_label` 一处给出（盘中快照 / 午间休市 / 盘前 / 收盘复盘），
+  `/api/review` 与 `/api/meta` 共用 `mode_label_now()`。
+- 修复采集重建数据库期间的接口偶发 500（`TypeError: 'NoneType' object is not subscriptable`）：
+  FastAPI 同步路由在线程池并发执行，原先共用一条 SQLite 只读连接并并发重连，导致连接被别的线程关闭；
+  改为线程本地连接 + 缓存加锁，并对 `fetchone()` 结果做了空值防御。
 - 修复新浪分钟线时间戳带秒（`09:31:00`）导致的时间解析崩溃。
 - 修复 1 分钟成交额与 5 分钟桶基线混用导致的倍数低估。
 - 修复当日日线缺失导致资金全景图表停在上一交易日（改用当日分钟数据补一根）。

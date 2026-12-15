@@ -12,6 +12,7 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 from datetime import datetime
 from statistics import median
@@ -33,33 +34,40 @@ TTL_SECONDS = 20
 
 app = FastAPI(title="国家队 ETF 资金监测看板", docs_url=None, redoc_url=None)
 _cache: dict[str, tuple[float, object]] = {}
-_conn: sqlite3.Connection | None = None
-_conn_mtime: float | None = None
+_cache_lock = threading.Lock()
+_local = threading.local()
 
 
 def db() -> sqlite3.Connection:
-    """复用只读连接，并在库文件被采集脚本原子替换后自动重连。
+    """每个线程各自持有一个只读连接；库文件被重建（mtime 变化）后自动重连。
 
-    盘中重采集会把 dashboard.db 整体换掉（os.replace），旧的连接仍指向老 inode，
-    所以必须靠 mtime 变化检测来重建连接，否则页面会一直显示上一轮数据。
+    为什么不能共用一条全局连接：FastAPI 的同步路由跑在线程池里，页面一次加载会并发
+    打 8 个接口。原先所有线程共用一条连接，采集刚发布完新库时多个线程同时触发重连，
+    一个线程把另一个线程正在用的连接 close 掉了，请求偶发 500
+    （TypeError: 'NoneType' object is not subscriptable）。改成线程本地连接后互不干扰。
     """
-    global _conn, _conn_mtime
     try:
         mtime = os.path.getmtime(DB_PATH)
     except OSError:
         mtime = None
-    if _conn is None or _conn_mtime != mtime:
-        if _conn is not None:
-            _conn.close()
+    conn = getattr(_local, "conn", None)
+    if conn is None or getattr(_local, "mtime", None) != mtime:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
         # 采集脚本原子替换库文件的瞬间，旧连接可能拿到已被替换的 inode，重试一次即可
         try:
-            _conn = connect(readonly=True)
+            conn = connect(readonly=True)
         except sqlite3.Error:
             time.sleep(0.05)
-            _conn = connect(readonly=True)
-        _conn_mtime = mtime
-        _cache.clear()
-    return _conn
+            conn = connect(readonly=True)
+        _local.conn = conn
+        _local.mtime = mtime
+        with _cache_lock:
+            _cache.clear()
+    return conn
 
 
 def index_codes(index_name: str) -> tuple[list[str], str]:
@@ -78,12 +86,14 @@ def index_codes(index_name: str) -> tuple[list[str], str]:
 
 def cached(key: str, builder):
     """极简 TTL 缓存：同一 key 在 TTL 内直接复用。"""
-    hit = _cache.get(key)
     now = time.time()
-    if hit and now - hit[0] < TTL_SECONDS:
-        return hit[1]
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and now - hit[0] < TTL_SECONDS:
+            return hit[1]
     value = builder()
-    _cache[key] = (now, value)
+    with _cache_lock:
+        _cache[key] = (now, value)
     return value
 
 
@@ -105,6 +115,24 @@ def market_state_now() -> str:
     if 9 * 60 + 30 <= minute <= 15 * 60:
         return "open"
     return "closed"
+
+
+def mode_label_now(day: str | None = None) -> str:
+    """页面徽标的统一文案（与数据模式 meta.mode 的 live 无关）。
+
+    - 收盘后，或手里还是上一交易日的数据：收盘复盘
+    - 盘中：盘中快照；午休：午间休市；开盘前：盘前
+    前端只用这一个字段做徽标，不再自己拼 LIVE/收盘复盘，避免首屏闪一下再变。
+    """
+    today = datetime.now().strftime("%Y-%m-%d")
+    state = market_state_now()
+    if state == "closed" or (day and day < today):
+        return "收盘复盘"
+    if state == "open":
+        return "盘中快照"
+    if state == "lunch":
+        return "午间休市"
+    return "盘前"
 
 
 def state_clock() -> str:
@@ -295,17 +323,20 @@ def api_meta():
             indices[row["index_name"]] = indices.get(row["index_name"], 0) + 1
         cfg = anomaly.load_config()
         market_state = market_state_now()
+        trade_day = latest_trade_date()
         return {
             "mode": "live",
+            # 徽标文案：由服务端统一给出，前端首屏就能用，不依赖 /api/review 先返回
+            "mode_label": mode_label_now(trade_day),
             "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "trade_date": latest_trade_date(),
+            "trade_date": trade_day,
             "market_state": market_state,
             "core_etf_count": sum(1 for r in base if r["grp"] == "core"),
             "index_map": json.loads(meta_value("index_map", "{}")),
             "data_version": (datetime.fromtimestamp(os.path.getmtime(DB_PATH)).isoformat(
                 timespec="seconds") if os.path.exists(DB_PATH) else None),
             # 数据时点：分钟数据的最后一分钟。徽标统一用它，避免与卡片「最近完整桶」打架
-            "last_data_time": last_minute_of(latest_trade_date()),
+            "last_data_time": last_minute_of(trade_day),
             "threshold_mode": cfg.get("threshold_mode", "and"),
             "indices": [
                 {"index_name": name, "etf_count": count}
@@ -569,7 +600,8 @@ def active_net_buy(codes: list[str]) -> float | None:
     """
     if not codes:
         return None
-    latest = db().execute("SELECT MAX(trade_date) AS d FROM etf_snapshot").fetchone()["d"]
+    row = db().execute("SELECT MAX(trade_date) AS d FROM etf_snapshot").fetchone()
+    latest = row["d"] if row is not None else None
     if not latest:
         return None
     rows = db().execute(
@@ -587,7 +619,8 @@ def active_net_buy(codes: list[str]) -> float | None:
 
 def index_net_flow(codes: list[str], day: str) -> float | None:
     """按份额快照估算的最近一次净申赎（亿元）；份额源不可信时返回 None。"""
-    latest = db().execute("SELECT MAX(trade_date) AS d FROM etf_share").fetchone()["d"]
+    row = db().execute("SELECT MAX(trade_date) AS d FROM etf_share").fetchone()
+    latest = row["d"] if row is not None else None
     if not latest:
         return None
     dates = db().execute(
@@ -816,11 +849,12 @@ def api_daily(date_from: str = "2023-10-01"):
         # 日线源要收盘后才更新当日数据，这里用当日分钟数据补最后一根，避免图表停在昨天
         today = latest_trade_date()
         if today and (not rows or rows[-1]["trade_date"] < today):
-            today_amount = db().execute(
+            amount_row = db().execute(
                 f"SELECT SUM(amount) AS a FROM etf_minute1 WHERE trade_date = ? "
                 f"AND ts_code IN ({','.join('?' * len(core))})",
                 (today, *core),
-            ).fetchone()["a"] or 0.0
+            ).fetchone()
+            today_amount = (amount_row["a"] if amount_row is not None else 0) or 0.0
             if today_amount > 0:
                 last_close = db().execute(
                     "SELECT close FROM index_minute1 WHERE index_code = ? AND trade_date = ? "
@@ -990,8 +1024,8 @@ def api_review(date: str | None = None):
             # 复盘接口按当日数据出结论，但模式标签要跟着真实时钟走：
             # 盘中调用时它仍然只能复盘「已发生的部分」，不能谎称收盘
             "market_state": market_state_now(),
-            "mode_label": "收盘复盘" if day < datetime.now().strftime("%Y-%m-%d")
-            or market_state_now() == "closed" else "盘中快照",
+            # 与 /api/meta 的徽标文案共用同一个函数，两处永不打架
+            "mode_label": mode_label_now(day),
             "reviewed_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "conclusion": {"key": key, "headline": headline, "reason": reason},
             "metrics": {

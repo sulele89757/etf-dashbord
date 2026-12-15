@@ -24,6 +24,7 @@
 ```json
 {
   "mode": "live",
+  "mode_label": "盘中快照",
   "generated_at": "2026-12-14T15:10:00+08:00",
   "trade_date": "2026-12-14",
   "market_state": "closed",
@@ -45,6 +46,10 @@
 `market_state` 取值 `pre` / `open` / `lunch` / `closed`（按服务端本地时钟推导，**不查交易日历**，
 节假日会被判成 `open`，前端可结合 `trade_date` 校正），前端据此决定卡片显示
 「最新桶倍数」还是「当日峰值倍数」（收盘后最新桶往往是竞价零头，没有信息量）。
+
+`mode_label` 是页面徽标的**唯一文案来源**（盘中快照 / 午间休市 / 盘前 / 收盘复盘），
+由 `mode_label_now(trade_date)` 统一生成，`/api/review` 的 `mode_label` 共用同一函数；
+前端首屏拿到 `/api/meta` 即可显示，不依赖 `/api/review`。`mode: "live"` 只是数据模式标记，不用于展示。
 
 `index_map` 是「指数名称 → 指数代码」映射，`data_version` 是库文件版本（每次采集后变化），
 `threshold_mode` 是门槛组合方式（`and` 交集 / `or` 并集）。

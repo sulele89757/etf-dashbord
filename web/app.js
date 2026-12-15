@@ -225,23 +225,23 @@ function renderStatus() {
     conclusion.textContent = '基础信息接口 /api/meta 不可用，以下区块按各自接口独立渲染。';
   } else {
     const st = marketState(m);
-    const modeLabel = state.review && state.review.mode_label ? state.review.mode_label : null;
+    const fallbackLabel = st.value === 'closed' ? '收盘复盘'
+      : st.value === 'open' ? '盘中快照'
+      : st.value === 'lunch' ? '午间休市' : '盘前';
+    const modeLabel = m.mode_label || fallbackLabel;
+    badge.textContent = modeLabel;
     if (st.value === 'closed') {
-      badge.textContent = modeLabel || '收盘复盘';
       badge.classList.add('badge-review');
       pulse.classList.add('is-idle');
       modeSub.textContent = '数据截至 ' + lastTime;
     } else if (st.value === 'open') {
-      badge.textContent = modeLabel || 'LIVE';
       badge.classList.add('badge-live');
       modeSub.textContent = '盘中';
     } else if (st.value === 'lunch') {
-      badge.textContent = modeLabel || '午休';
       badge.classList.add('badge-idle');
       pulse.classList.add('is-idle');
       modeSub.textContent = '数据截至 ' + lastTime;
     } else {
-      badge.textContent = modeLabel || '盘前';
       badge.classList.add('badge-idle');
       pulse.classList.add('is-idle');
       modeSub.textContent = '数据截至 ' + lastTime;
@@ -1541,6 +1541,70 @@ function renderAll() {
   if (state.categories) renderMatrix();
 }
 
+const REFRESH_SECONDS = 60;
+let nextRefreshAt = Date.now() + REFRESH_SECONDS * 1000;
+let refreshBusy = false;
+
+function pad2(n) {
+  return n < 10 ? '0' + n : String(n);
+}
+
+function renderCountdown() {
+  const box = document.getElementById('factRefresh');
+  if (!box) return;
+  if (refreshBusy) {
+    box.textContent = '刷新中';
+    return;
+  }
+  const remain = Math.max(0, Math.ceil((nextRefreshAt - Date.now()) / 1000));
+  box.textContent = pad2(Math.floor(remain / 60)) + ':' + pad2(remain % 60);
+}
+
+async function refreshData() {
+  if (refreshBusy) return;
+  if (failed.size > 0 || document.querySelector('.degraded')) {
+    window.location.reload();
+    return;
+  }
+  refreshBusy = true;
+  renderCountdown();
+  try {
+    await loadMeta();
+    await Promise.all([
+      loadReview(),
+      loadOverview(),
+      loadCompare(),
+      loadIndices(),
+      loadTopup(),
+      loadDaily(),
+      loadCategories()
+    ]);
+    if (state.selected) {
+      state.series = null;
+      await loadSeries(state.selected);
+    }
+    renderFooter();
+    renderNotes();
+  } finally {
+    refreshBusy = false;
+    nextRefreshAt = Date.now() + REFRESH_SECONDS * 1000;
+    renderCountdown();
+  }
+}
+
+function startRefreshTicker() {
+  nextRefreshAt = Date.now() + REFRESH_SECONDS * 1000;
+  renderCountdown();
+  window.setInterval(function () {
+    if (refreshBusy) return;
+    if (Date.now() >= nextRefreshAt) {
+      refreshData();
+      return;
+    }
+    renderCountdown();
+  }, 1000);
+}
+
 async function loadMeta() {
   try {
     state.meta = await getJSON('/api/meta');
@@ -1703,6 +1767,7 @@ async function boot() {
     const conclusion = document.getElementById('conclusion');
     conclusion.textContent = '基础信息接口 /api/meta 不可用，区块按各自接口独立渲染。';
   }
+  startRefreshTicker();
   window.__dshReady = true;
 }
 

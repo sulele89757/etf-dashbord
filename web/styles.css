@@ -458,6 +458,8 @@ html[data-theme="dark"] .rv-cool { --rv: #9aa4b2; }
 
 .fact-hl { color: var(--accent); }
 
+.fact-refresh .fact-v { color: var(--accent); }
+
 .topbar-tools { margin-left: auto; }
 
 .btn-theme {

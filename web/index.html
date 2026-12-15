@@ -15,7 +15,7 @@
     <div class="brand">
       <span class="pulse" id="pulse" aria-hidden="true"></span>
       <h1>国家队 ETF 资金监测看板</h1>
-      <span class="badge badge-live" id="modeBadge">LIVE</span>
+      <span class="badge badge-idle" id="modeBadge">加载中</span>
       <span class="brand-sub" id="modeSub"></span>
     </div>
     <div class="topbar-facts" id="topbarFacts">
@@ -25,6 +25,7 @@
       <div class="fact"><span class="fact-k">今日成交额</span><span class="fact-v fact-hl" id="factTotal">—</span></div>
       <div class="fact"><span class="fact-k">对 20 日均额</span><span class="fact-v fact-hl" id="factRatio">—</span></div>
       <div class="fact fact-time"><span class="fact-k">数据时间</span><span class="fact-v" id="factGen">—</span></div>
+      <div class="fact fact-refresh" title="页面数据每 60 秒自动刷新一次；盘中采集器每 5 分钟更新一次数据库"><span class="fact-k">下次刷新</span><span class="fact-v" id="factRefresh">--:--</span></div>
     </div>
     <div class="topbar-tools">
       <button type="button" class="btn-theme" id="themeToggle" title="切换深浅色主题">

@@ -65,6 +65,8 @@ pwsh scripts/run.ps1
 4. **日度资金全景** — 2023-10 以来核心池成交额与上证综指；11 类指数的逐日净申赎矩阵。
 5. **收盘复盘** — 收盘后顶部切换为「收盘复盘」，给出结论（全面护盘 / 局部护盘 /
    守指数放个股 / 放量方向不对 / 有买盘没护盘 / 没人上班）+ 关键读数 + 明日可证伪条件。
+6. **自动刷新 + 倒计时** — 页面每 60 秒自动重拉全部接口，头部「下次刷新」显示 `mm:ss`，
+   刷新中显示「刷新中」；徽标文案统一由 `meta.mode_label` 给出：盘中快照 / 午间休市 / 盘前 / 收盘复盘。
 
 方向校验是贯穿全页的一条规则：放量必须配主动净买入同向才更像护盘。2026-12-14 的实例是
 科创50 峰值 13.95× 且主动净买入 +24.66 亿，而沪深300 为 −4.19 亿、中证1000 −7.93 亿——
@@ -168,6 +170,22 @@ ET_IMAGE=ghcr.io/<owner>/<repo> ET_TAG=latest docker compose up -d --no-build
 
 说明：本仓库 origin 为 `sulele89757/etf-dashbord`，对应镜像名 `ghcr.io/sulele89757/etf-dashbord`。
 若在 GitHub 上把仓库改名，工作流里的 `github.repository` 会自动跟随，无需改文件。
+
+### 独立单文件部署（只用已发布镜像）
+
+不想带源码或 `deploy/` 目录，只需拷走仓库根目录的 `docker-compose.standalone.yml` 一个文件：
+
+```bash
+# 私有包先登录（公开包可跳过）
+echo <带 read:packages 的 GitHub PAT> | docker login ghcr.io -u <GitHub 用户名> --password-stdin
+
+docker compose -f docker-compose.standalone.yml up -d
+# 打开 http://<主机>:8080，默认口令 viewer / etf-dashboard
+```
+
+- 镜像默认 `ghcr.io/sulele89757/etf-dashbord:latest`，用 `ET_IMAGE` / `ET_TAG` 可换仓库或换版本（如 `ET_TAG=v0.1.0`）。
+- 同一个文件完整带齐 app / collector / caddy 三件套，Caddyfile 内联在 `configs.caddyfile.content` 里，无需额外文件；要求 Docker Compose ≥ 2.23。
+- 数据库落在 compose 文件同级的 `./data/`；`SITE_ADDRESS`、`BASIC_AUTH_USER`、`BASIC_AUTH_PASSWORD` 等变量与 `deploy/.env.example` 同名同义。
 
 ## 已知问题与注意事项
 

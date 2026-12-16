@@ -74,7 +74,7 @@ services:
       app:
         condition: service_healthy
     ports:
-      - "8080:8080"
+      - "18880:8080"
       # 用域名 + 自动 HTTPS 时取消下面两行注释
       # - "80:80"
       # - "443:443"

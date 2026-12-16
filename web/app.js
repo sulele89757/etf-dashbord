@@ -1582,9 +1582,15 @@ function renderAll() {
   if (state.categories) renderMatrix();
 }
 
-const REFRESH_SECONDS = 60;
-let nextRefreshAt = Date.now() + REFRESH_SECONDS * 1000;
+const REFRESH_PERIOD_MS = 60 * 1000;
+let nextRefreshAt = nextMinuteBoundary(Date.now());
 let refreshBusy = false;
+
+function nextMinuteBoundary(ms) {
+  // Align to the next Beijing minute boundary. Beijing is UTC+8 (whole-hour offset),
+  // so its minute boundaries coincide with Unix epoch minute boundaries regardless of browser timezone.
+  return Math.floor(ms / REFRESH_PERIOD_MS) * REFRESH_PERIOD_MS + REFRESH_PERIOD_MS;
+}
 
 function pad2(n) {
   return n < 10 ? '0' + n : String(n);
@@ -1599,7 +1605,7 @@ function renderCountdown() {
     if (host) host.title = '盘前 / 午休 / 收盘期间数据不再变化，自动刷新已暂停；开盘后自动恢复';
     return;
   }
-  if (host) host.title = '交易时段每 60 秒自动刷新一次；盘中采集器每 5 分钟更新一次数据库；休市自动暂停';
+  if (host) host.title = '交易时段每个北京时间整分钟（:00）自动刷新一次；盘中采集器每 5 分钟更新一次数据库；休市自动暂停';
   if (refreshBusy) {
     box.textContent = '刷新中';
     return;
@@ -1640,13 +1646,13 @@ async function refreshData() {
     renderNotes();
   } finally {
     refreshBusy = false;
-    nextRefreshAt = Date.now() + REFRESH_SECONDS * 1000;
+    nextRefreshAt = nextMinuteBoundary(Date.now());
     renderCountdown();
   }
 }
 
 function startRefreshTicker() {
-  nextRefreshAt = Date.now() + REFRESH_SECONDS * 1000;
+  nextRefreshAt = nextMinuteBoundary(Date.now());
   renderCountdown();
   window.setInterval(function () {
     if (localMarketState() !== 'open') {
@@ -1659,7 +1665,7 @@ function startRefreshTicker() {
       return;
     }
     renderCountdown();
-  }, 1000);
+  }, 250);
 }
 
 async function loadMeta() {

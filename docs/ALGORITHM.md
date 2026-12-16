@@ -289,3 +289,100 @@ python -m quant.backtest      # 只读数据库，重跑回测 → 自动回填 
 
 分钟成交额放量**只代表交易活跃度突变**，无法识别买方身份（主动买卖方向、席位、账户归属都不在数据里）；
 份额数据为 T+1 披露；本算法的一切输出都是统计现象，不构成任何投资建议。
+
+---
+
+## 9. 长期持有参考台指标口径（0.3.0 新增）
+
+实现：`server/longterm.py`（计算/接口）、`ingest/longterm_sources.py`（外部源抓取解析）、`ingest/longterm_refresh.py`（缓存刷新）。
+完整需求、数据源实测与 API 字段见 [`LONGTERM_SPEC.md`](LONGTERM_SPEC.md)、[`API_CONTRACT.md`](API_CONTRACT.md) §13。合规底线：只输出公开数据事实与用户自设规则状态，不生成买入/卖出建议、不做自动交易。
+
+### 9.1 配置与基金解析（`config/funds.json` → `funds[]`）
+
+- 校验：`funds[].code` 必填 6 位数字字符串且不重复；`weight` 可选、有限正数，**全有或全无**（全缺省 → 等权 `equal_default`；部分提供 → 422）；`index`/`index_code` 可选手动覆盖（冲突 → 422）；`policy.targets` 按 key 归一化到 100%（key 无法识别 → 422）、`deviation_pp` 正数（pp）、`drawdown_review_pct` 正数且 ≤100（%）。文件不存在或 `funds=[]` → 200 `state="empty_config"`；JSON/结构错误 → 422 中文原因。
+- 名称优先级：配置 `name` → F10 缓存简称 → 本地 `etf_basic.name` → 代码本身（`name_source`）。
+- 跟踪指数优先级：配置 `index_code`/`index`（`index_source="config"`）→ F10 缓存 `tracked_index_raw` 经别名表归一（`auto`）→ 本地 `etf_basic.index_name` + `meta.index_map`（`local_db`）→ 未识别（`unresolved`）。F10 原始跟踪标的先查精确别名，再按关键词最长优先包含匹配（如「上证180金融」先于「上证180」），仍不命中保留原文、`index_code=null`、`status="degraded"` + `INDEX_UNRESOLVED`，不硬套代码。
+- 类型兼容（`mapping_mode`）：
+  - `type` 含「指数型-股票」（场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强）且解析出指数 → `supported=true`、`status="ok"`、`mapping_mode="tracked_index"`，按跟踪指数口径参与全部聚合；非场内 ETF 的指数基金附 `INDEX_FUND_PROXY_CALIBER`（info，「按跟踪指数代理，非真实持仓穿透，也不代表基金净值」）。
+  - 已知非指数型（股票型/混合型/债券型/货币型等主动基金）：默认 `supported=false`、`status="unsupported"`、`mapping_mode=null`、`FUND_TYPE_UNSUPPORTED`（权重进 `unresolved_weight_pct`）；配置显式填 `index`/`index_code` 且归一为已支持指数 → `supported=true`、`status="ok"`、`mapping_mode="manual_proxy"` + `REFERENCE_INDEX_PROXY`（warn），按参考指数参与暴露/估值/回撤/纪律，实际季报重仓仍参与 `fund_top10`；手动参考指数不在映射内 → 仍 `unsupported` + `PROXY_INDEX_UNSUPPORTED`。
+  - 元数据可信度（t9 F4）：F10 缓存必须有**有效基金简称**才采信其类型；只有类型、无简称的条目（如无效代码 999999 页面返回「货币型」）按类型未知（`unknown`）处理 → 指数未识别时 `status="degraded"`、`supported=true` 但 `mapping_mode=null`、权重进未识别，附 `METADATA_MISSING` + `INDEX_UNRESOLVED`，不标成确定类型的 `unsupported`。有简称的真实货币基金/主动基金仍按已知类型判断为 `unsupported`。
+- 权重归一化：`weight_raw` 显式取配置值、等权缺省取 1；`a_i = weight_raw_i / Σ weight_raw_j`，`weight_pct_i = 100 × a_i`（4 位小数）；权重是用户自设相对仓位，不是金额/市值/份额。
+
+### 9.2 持仓穿透与重叠（配置快照口径）
+
+- 指数暴露：对 `supported` 且 `index_code` 非空的基金按指数合并 `E_k = 100 × Σ_{i∈k} a_i`；`resolved_weight_pct = Σ E_k`，`unresolved_weight_pct = 100 − resolved_weight_pct`（含未识别与 unsupported 权重）。`by_index` 按暴露权重降序、同权重指数代码升序。
+- 风格分组（静态展示分组，非官方分类）：大盘 = 沪深300、上证50、上证180、上证180金融、中证800、中证A500、深证100；中小盘 = 中证500、中证1000；成长 = 科创50、科创100、创业板指、创业板50；其余/未识别 = 未分类。`by_style` 固定四项顺序，未分类 = 100 − 前三项（含未识别权重），权重之和恒为 100%。
+- 同指数重复暴露：`fund_count ≥ 2` → `duplicate=true`，`duplicates[]` 列出基金与权重；`duplicate_exposure_pct = Σ_{n_k≥2} E_k`。仅陈述事实，不写「应合并/建议更换」。
+- 集中度（在已解析指数间归一 `p_k = E_k / resolved_weight_pct`）：`HHI_index = Σ p_k²`、`N_eff = 1/HHI_index`、`top1_index_pct = max(E_k)`、`top3_index_pct` = 前三大合计（并列按代码升序）、`HHI_fund = Σ a_i²`；`resolved_weight_pct < 100` 时 `status="partial"`，无已解析指数时 `unavailable` 且数值 null。
+- 股票级重叠（两套披露口径分开返回，不混用；均为「披露前十大口径的加权重叠下界」）：
+  - 指数前十大成分（中证官网，仅中证/上证系列覆盖）：对每对已覆盖指数，`common_count = |top10(k) ∩ top10(l)|`（6 位股票代码对齐），`weighted_overlap_pct = Σ_{s∈C} min(w_{k,s}, w_{l,s})`；未覆盖指数列 `uncovered_index_codes`。
+  - 基金季报前十大重仓（天天基金 F10，报告期最新季报）：对每对基金，`weighted_overlap_nav_pct = Σ_{s∈C} min(w_{i,s}, w_{j,s})`（占净值百分比下界）；`stocks[].weight_pct` 取「占净值比例」。
+  - 读取缓存前先做值域校验（见 9.6）；异常缓存不展示、不参与重叠，列入 `invalid_fund_codes/invalid_holdings` 并给 `FUND_HOLDINGS_INVALID`（warn）。
+
+### 9.3 估值、ERP 与历史分位
+
+- PE(TTM)：中证官网优先——快照 `indexValuation.peg`（字段名 `peg` 实为滚动市盈率）→ 该指数 `indexCsiDsPe` 历史最后一点；未覆盖/失败回退蛋卷 `pe`。`pe_source` 标 `csindex_official`（分位日频 `daily`）或 `danjuan`（分位周频 `weekly`）。蛋卷 `peg` 是 PEG 比率、`bond_yeild` 是模型常数，均不使用。
+- PB：蛋卷 `pb` 为主，缺失回退中证快照 `pb`；PB 分位由蛋卷 `pb_history`（周频）自算。
+- 股息率：蛋卷 `yeild`（小数 ×100 → %）为主，缺失回退中证快照 `dp`（已是 %）；股息率历史分位恒为 `null`（无可靠免费历史源，附 `DIVIDEND_PERCENTILE_UNAVAILABLE`）。ROE：蛋卷 `roe`（小数 ×100 → %）。
+- 盈利收益率 `EY = 100 / PE_TTM`（%）；股权风险溢价 `ERP = 100 / PE_TTM − Y10`（pp，可为负）。`Y10` 取东方财富数据中心中国 10 年期国债收益率 `EMM00166466` 中 ≤ as_of 的最新有效值，距 as_of 超过 10 个自然日视为缺失（ERP 及分位 null + `TREASURY_UNAVAILABLE`）。
+- 历史分位：窗口 `W = [as_of 往前 10 个日历年, as_of]`（含端点；序列起始晚于窗口起点时用可得全部样本，`window.start` 取窗口起点与序列首点的较大者）。`pct = #{τ∈W : v_τ < v_as_of} / sample_n × 100`（严格小于，含当前观测在分母；用未舍入的原始值比较），保留 1 位小数；`*_percentile_window = {start, end, sample_n, frequency}`。PE 分位与 PE 同源（中证日频 / 蛋卷周频）；ERP 历史分位对每个 PE 历史点取 ≤ 该日的最近有效 Y10（间隔 >10 自然日丢弃该点）生成 ERP 序列后按同法计算。
+- 状态：`ok`（PE 与 ERP 可用且 PB/股息率至少一项可用）｜`partial`（部分字段可用）｜`unavailable`（PE/PB/股息率均无）。缺失字段为 `null` 并列入 `missing[]`；各字段带 `*_source`/`*_as_of`，跨源 PE 定义不同、可比性有限。
+
+### 9.4 回撤、波动率与组合指数代理（只读 `index_daily`）
+
+- 全部以各自序列最后一日 `t`（本地最新交易日 `as_of`）为终点，价格为收盘点位（价格指数，不含分红）：
+  - 距 1 年高点回撤：`(P_t / max_{τ∈[t−365d, t]} P_τ − 1) × 100`（≤0，%），`drawdown_1y_peak_date` 为窗口内最高收盘日（并列取最后一日）；至少 2 个观测。
+  - 距 3 年高点回撤：窗口 1095 个自然日；若 `t < 数据起点+3 年` 用可得全部并 `drawdown_3y_full_window=false` + `RISK_HISTORY_SHORT`。
+  - 全样本最大回撤：`min_τ (P_τ / max_{σ≤τ} P_σ − 1)`；`max_drawdown_peak_date` 为水下前高（达到该高点的最后一日）、`max_drawdown_trough_date` 为谷底（最深回撤首次出现日）、`max_drawdown_recovery_date` 为谷底后首个 `P ≥ 前高` 的交易日（未收复 null）。
+  - MA200 偏离：`MA200_t = mean(P_{t−199..t})`，`(P_t/MA200_t − 1) × 100`；需 ≥200 个交易日，否则 null + `RISK_HISTORY_SHORT`。
+  - 已实现波动率：`r_τ = ln(P_τ/P_{τ−1})`，`vol_N = stdev(最近 N 个 r, ddof=1) × √252 × 100%`，N = 20/60/250 个日收益；不足 N 个返回 null。
+- 组合指数代理 `risk.portfolio_proxy`：按实际权重合并到指数（仅纳入有本地日线的指数；缺日线者剔除并对其余权重重新归一化，`status="partial"` + `excluded_index_codes` + `PROXY_PARTIAL`）。交易日历为纳入指数日期并集；`t0` 为全部纳入指数都有收盘价的第一天（中间缺失按前值填充，`t0` 前不补）；`L_{t0}=1000`，`R_t = Σ w_k (P_{k,t}/P_{k,t−1} − 1)`，`L_t = L_{t−1}(1+R_t)`（**恒定权重、每日再平衡**）。对 `L_t` 套用上述回撤/MA200/250 日波动公式，另给 `return_since_start_pct` 与 `series[{trade_date, level}]`。假设：指数价格收益代理净值（不含管理费/托管费/交易成本/跟踪误差/折溢价/分红再投资）、权重为配置相对权重非真实市值、每日再平衡非真实持有路径、历史自本地数据起点（2023-10-09）起——**非用户真实账户收益**。
+
+### 9.5 阶段资金面：直接口径 + 场内 ETF 指数代理口径
+
+**直接口径 `flows`（`scope="configured_funds"`，字段与降级保持原状）**：
+- 范围：`supported` 且 `index_code` 非空的配置基金。快照日取 `etf_share` 中仍在 `etf_basic` 的标的（孤儿数据不计）。相邻快照日按基准指数交易日历算 `span_days = #{d: prev < d ≤ day}`；`span_days=1` 进 `daily`，其余进 `bridged`（仅区间累计差额，永不进入累计/托底/广度/连续天数）。
+- 净申赎估算：`net_flow_i,t = (S_i,t − S_i,prev) × C_i,t / 1e8`（亿元，2 位小数；`C` 用 `etf_daily.close` 近似净值，折溢价/费用未计，非官方申赎确认）。
+- 份额可信度（逐区间 70% 规则）：同市场（代码以 `5` 开头为沪市，其余深市）两日都有快照且在 `etf_basic` 中的标的，`|Δ份额| < 1000` 份占比 ≥70% → 该市场 `stale`；无样本 `unknown`；否则 `ok`。`stale` 市场下该区间不产生有效单日净申赎。
+- 单日有效估算 `F_t`：`span_days=1`、全部配置基金份额与收盘齐全（`complete`）且所属市场全部 `ok`（`trusted`）。覆盖不全/不可信时 `net_flow_yi=null`，`status` 为 `partial`/`stale`，如实返回 `covered_funds/total_funds`；**不完整合计不进入累计、托底判定与广度**。
+- 5/20 日累计：窗口为最近 N 个交易日；仅当窗口内每个交易日都有有效完整单日估算才给数值（`status="ok"`），否则 `net_flow_yi=null`、`window_start=null`、`status="insufficient_history"`（窗口内含 stale 日为 `"stale"`），返回 `required_days/covered_days/observed_total_days`。不得把已有天数相加冒充 20 日累计。
+- 连续净申购天数：最新交易日有效时向前逐日检查 `F_d > 0`，遇 `≤0`/缺口/无效日即停（缺失日不跳过）；最新日无效 → `status="unavailable", days=null`；连续 0 日 → `days=0, from_date=null`。
+- 净申购广度：最新有效完整单日有效覆盖基金中 `S_t > S_prev` 的只数占比（1 位小数）；最新区间 stale → `status="stale"`、数值 null。
+- 托底日：`is_topup = span_days=1 ∧ 有效完整 ∧ net_flow_yi > topup_threshold ∧ 日期不在 topup_excluded_periods`（阈值与剔除区间读 `quant/config.json`）；仅为「配置基金单日估算净申赎超过阈值」的观察标签，不代表机构行为确认，与 `/api/topup`（核心池）scope 不同。
+- 按指数资金流：同一单日有效口径下按指数汇总；`net_flow_5d_yi` 要求该指数覆盖基金连续 5 个有效日齐全，否则 null + 状态。
+- 风格相对强弱（价格口径，非资金流）：组为大盘/中小盘/成长（无持仓指数时 `status="empty"`）；单指数 `R_k(N) = (P_{k,t}/P_{k,t−N} − 1)×100`（N∈{5,20,60}，以 as_of 为终点）；组收益 = 组内可得指数等权平均（原始收益求均值后再四舍五入）；基准上证综指 `000001`；`relative_Nd_pp = 组收益 − 基准收益`；`rank_5d/20d/60d` 按相对强弱降序（null 不参与排名）。
+- 场外基金没有本地 `etf_share`/`etf_daily` 数据：直接口径会列入 `coverage.missing`，含场外基金时合计如实 `partial`/全 null、累计 `insufficient_history`、托底 0、广度/连续 `unavailable`——这是如实暴露覆盖缺口，不伪造。
+
+**场内 ETF 指数代理口径 `flows.etf_proxy`（t8 新增，`scope="tracked_index_etf_proxy"`，与直接口径并列、不覆盖）**：
+- 跟踪指数：`supported` 基金映射的 distinct 指数（`tracked_index` 与 `manual_proxy` 均计入；unsupported/未识别不计），顺序同 `exposure.by_index`。
+- 代理 ETF：在本地 `etf_basic` 监测池中取 `index_name` 归一等于该指数的标的；优先 `grp="core"` 全部；该指数无 core 时用其余（watch）全部（`pool="watch_only"`）；都没有则 `pool="none"`、该指数 `unavailable`（不阻塞其它指数）。跨指数并集去重 `etf_codes`，每只只算一次。
+- 计算：用代理 ETF 的真实 `etf_share` 份额变化 × 当日 `etf_daily.close` 估算（同直接口径公式与 70% 可信度规则；`span_days=1` 才进累计/托底/广度/连续，跨期进 `bridged`）。
+- 合计完整规则：`complete = covered==total ∧ total>0`（并集代理 ETF 份额与收盘齐全），`trusted` = 代理 ETF 所属市场全部 `ok`；仅 `valid = complete ∧ trusted` 的单日 `net_flow_yi` 有数值，否则 `null` + `status=partial/stale`。合计累计/托底/广度/连续只基于合计有效单日；覆盖不全时合计全 null、累计 `insufficient_history`、托底 0、广度/连续 `unavailable`，**不得用覆盖完整的个别 ETF（如中证A500 的 159338）单独数据冒充该指数或合计的完整代理值**。
+- `by_index[]` 每指数只取决于自己的代理 ETF 是否齐全且市场可信（不因其它指数缺数据被阻塞）；`status`：`ok/partial/unavailable/stale`；`latest_trade_date/latest_net_flow_yi` 取该指数自己最近有效单日；`net_flow_5d_yi/net_flow_20d_yi` 仅当窗口内该指数代理 ETF 每天有效齐全时给数值。
+- 广度：ETF 层面 `net_subscribe_funds/valid_funds/breadth_pct`；指数层面 `net_subscribe_indices/valid_indices`（有完整有效代理数据的跟踪指数中当日代理 ETF 合计净申购的指数数/有效指数数）。
+- 托底日：阈值/剔除区间沿用 `quant/config.json`，但按**全部代理 ETF 合计单日估算净申赎**比较；scope 与 `/api/topup`（核心池）、直接口径均不可互替。
+- 状态：`ok`（全部跟踪指数 ok 且至少一个合计有效单日）｜`partial`（有代理份额历史但覆盖不全，或仅跨期/stale 无有效单日）｜`unavailable`（无跟踪指数、无代理 ETF 或代理 ETF 均无 ≥2 行份额历史）。`unavailable` 时各数组为空、累计 `insufficient_history`/null，不报错。
+- 强制标注：`label="场内 ETF 指数代理口径"`、`basis`（选样/计算口径）、`notice`（「场内 ETF 份额代理：仅反映你持有基金所跟踪指数的场内 ETF 份额变化，不代表你持有的场外基金真实申赎，也不是你的账户收益或交易确认。」）与 `ETF_PROXY_CALIBER`（info）等 warning；页面必须显著展示，严禁把代理数值写成场外基金真实申赎或账户收益。
+- 样本短：`sample.valid_single_day_days` 为合计有效完整单日数，`short_sample = valid < 20`；`notice` 含区间/快照日数/单日区间数/20 日样本不足/估算口径/代理免责。当前实测（2026-12-15，示例场外配置）：8 只代理 ETF（沪深300 core 4、上证50 core 1、中证500 core 3）、13 个单日有效样本、5 日 +36.05 亿元、20 日 `insufficient_history`（covered_days=13）、连续净申购 0 日（最新日 −15.54）、广度 3/8=37.5%（指数层面 1/3）、托底 2 日（11-30 +192.65、12-07 +173.74 > 100）。
+
+### 9.6 纪律 / 再平衡状态（只陈述事实与用户自设规则）
+
+- 再平衡偏离（`kind="deviation"`, `scope="index"`，每个已解析且被持有指数一条）：`deviation_pp = actual_pct − target_pct`（actual = `E_k`，target 为 `policy.targets` 归一后的 %）。触发条件 `|deviation_pp| ≥ deviation_pp_threshold`（含等于）。状态优先级：未设 `targets` 或未设 `deviation_pp` → `not_configured`（容忍度缺失时仍返回 `deviation_pp` 数值但不判定）；已设容忍度但该指数无目标 → `not_evaluated`（`target_pct/deviation_pp=null`）；否则 `triggered` / `ok`。部分目标未覆盖持有指数时给 `POLICY_PARTIAL_TARGETS`。
+- 回撤复核（`kind="drawdown_review"`）：`scope="holding"` 对每只 supported 且指数已解析、1 年回撤可得的基金一条（`drawdown_pct = drawdown_1y_pct`，负值）；`scope="portfolio_proxy"` 追加一条（代理不可得时 `status="not_evaluated"`）。触发条件 `−drawdown_pct ≥ drawdown_review_pct`（含等于）；未设阈值 → `not_configured`。以跟踪指数/组合代理回撤为代理，**未接入个人成本价与持仓市值，不计算个人账户持有收益回撤**，不是止损指令。
+- `message` 固定结构：「对象 + 事实读数 + 用户自设规则阈值 + 当前状态 +（用户自设规则，不构成投资建议）」；禁用词扫描：建议买入/建议卖出/买入建议/卖出建议/建议加仓/建议减仓/目标价/仓位建议/抄底/逃顶/必涨/稳赚 等，命中即失败（测试覆盖）。未配置 `policy` 时全部为未配置状态，不填默认阈值。
+
+### 9.7 F10 季报重仓解析（t9 修复 F2）
+
+- 旧实现按固定下标 `cells[6]` 取「占净值比例」，在旧年度七列表格里取到的是第 7 列「持仓市值（万元）」（如 792,367.85），导致 588000 出现 `report_date=2025-12-31`、`top10_weight_pct=4122829.66` 的脏缓存且摘要仍显示成功。
+- 现实现（`parse_jjcc`）：只解析标题含「股票投资明细」的块；报告期取「截止至：<font>YYYY-MM-DD</font>」并与标题「YYYY年N季度」交叉校验；按 `<thead>` 表头列名映射列位置（`股票代码`/`股票名称`/`占净值比例` 必需，`序号` 可选；兼容旧年度七列与当期九列、空白/换行/百分比/千分位），不按固定下标猜列。
+- 值域校验（`validate_fund_holdings`，解析与读取旧缓存共用）：每只 `0 < weight_pct ≤ 100` 有限数；前十大合计 `0 < sum ≤ 100+0.5` 容差；`top10_weight_pct` 与个股合计一致（误差 ≤0.1）；股票代码 6 位不重复；报告期有效。出现异常巨值/负值/零值/非数字/列缺失/表头不识别/行单元格不足/报告期不一致 → 抛 `HoldingsParseError`（带原因），本次判失败：refresh 记入 `errors[]`、不写/不覆盖缓存、有效旧缓存保留（标 `carried_from`）、坏旧缓存丢弃；摘要成功计数只统计本次成功条数（不把失败/沿用旧缓存算成功）。当年页面为空不是错误，回退上一年仅在当年为空且上一年解析成功时采用；任一年解析失败立即抛错，不静默回退。读取侧发现旧缓存异常值 → 不展示、不参与重叠，列入 `invalid_fund_codes/invalid_holdings` + `FUND_HOLDINGS_INVALID` warning。
+- 真实页面实测：588000 2025 七列 → 10.42/9.54/8.90…合计 54.23%（2025-12-31）；2026 九列 → 寒武纪 9.61、合计 58.92%（2026-09-30）；510300 2025 → 22.74%、2026 → 22.51%。fixture 持久化在 `scripts/fixtures/jjcc_*.txt`，确定性测试见 `scripts/test_longterm.py`。
+
+### 9.8 已知限制（长期台）
+
+- 场外基金无日度份额：直接资金面口径如实降级；`etf_proxy` 只是所跟踪指数场内 ETF 的份额代理，不代表场外基金真实申赎或账户。
+- 估值覆盖碎片化、跨源 PE 定义不同；股息率历史分位不可得；部分指数暂无估值。
+- 股票级重叠仅为披露前十大口径下界：指数前十大仅覆盖中证/上证系列；基金重仓来自最新季报（滞后一个季度、仅股票）；均不代表实时或全部持仓。
+- 组合指数代理为价格指数恒定权重每日再平衡，不含分红/费用/跟踪误差/折溢价，非真实账户收益。
+- 份额快照样本极短（当前 16 个快照日 / 13 个单日区间，20 日累计必然不足）；`stale` 时不产数字。
+- 外部公开源可能限流/改版（中证 PE 历史单只可达十余秒、蛋卷需 Referer、F10 为 HTML、国债需 19 页）；失败沿用旧缓存并标 `carried_from`/`errors`，旧缓存也没有则返回 null，不编造。

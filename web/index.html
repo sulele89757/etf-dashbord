@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>国家队 ETF 资金监测看板</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1014'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23F5D06F'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/styles.css?v=0.2.2">
+<link rel="stylesheet" href="/static/styles.css?v=0.3.0">
 </head>
 <body>
 
@@ -28,8 +28,9 @@
       <div class="fact fact-refresh" title="交易时段每个北京时间整分钟（:00）自动刷新；盘前 / 午休 / 收盘暂停，开盘自动恢复"><span class="fact-k">下次刷新</span><span class="fact-v" id="factRefresh">--:--</span></div>
     </div>
     <div class="topbar-tools">
+      <a class="btn-theme btn-help" id="longtermLink" href="/static/longterm.html?v=0.3.0" target="_blank" rel="noopener" title="长期持有参考台：持仓穿透、估值回撤、阶段资金面与自设规则">长期持有</a>
       <button type="button" class="btn-theme" id="watchBtn" title="管理跟踪的 ETF 名单">自选管理</button>
-    <a class="btn-theme btn-help" id="helpLink" href="/static/glossary.html?v=0.2.2" target="_blank" rel="noopener" title="状态与名词解释">面板说明</a>
+    <a class="btn-theme btn-help" id="helpLink" href="/static/glossary.html?v=0.3.0" target="_blank" rel="noopener" title="状态与名词解释">面板说明</a>
       <button type="button" class="btn-theme" id="themeToggle" title="切换深浅色主题">
         <span id="themeLabel">跟随系统</span>
       </button>
@@ -229,6 +230,6 @@
 </aside>
 
 <script src="/static/vendor/echarts.min.js"></script>
-<script type="module" src="/static/app.js?v=0.2.2"></script>
+<script type="module" src="/static/app.js?v=0.3.0"></script>
 </body>
 </html>

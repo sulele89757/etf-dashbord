@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>长期持有参考台 · 国家队 ETF 资金监测看板</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1014'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23F5D06F'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/styles.css?v=0.3.0">
+<link rel="stylesheet" href="/static/longterm.css?v=0.3.0">
+</head>
+<body class="lt-body">
+<a class="lt-skip" href="#ltMain">跳到主要内容</a>
+
+<header class="topbar lt-topbar" id="ltTop">
+  <div class="topbar-main">
+    <div class="brand">
+      <span class="pulse" id="brandPulse" aria-hidden="true"></span>
+      <h1>长期持有参考台</h1>
+      <span class="badge badge-idle" id="stateBadge">加载中</span>
+      <span class="brand-sub" id="asOfBadge">数据截至 —</span>
+    </div>
+    <div class="topbar-tools lt-tools">
+      <a class="btn-theme btn-help" id="backLink" href="/">← 盘中看板</a>
+      <a class="btn-theme btn-help" href="/static/glossary.html?v=0.3.0#longterm" target="_blank" rel="noopener">指标说明</a>
+      <button type="button" class="btn-theme lt-refresh" id="refreshBtn" aria-label="刷新长期持有数据" disabled>刷新长期数据</button>
+      <button type="button" class="btn-theme" id="themeToggle" aria-label="切换深浅色主题"><span id="themeLabel">主题：跟随系统</span></button>
+    </div>
+  </div>
+  <p class="lt-topline" id="topDisclaimer">本页仅基于公开数据做事实监测与用户自设规则提示，不构成投资建议，也不代表任何机构持仓或交易确认。</p>
+</header>
+
+<main class="wrap lt-wrap" id="ltMain" tabindex="-1" aria-busy="true">
+  <div class="lt-notices" id="topNotices" aria-live="polite"></div>
+
+  <section class="lt-factbar hidden" id="factSec" aria-label="数据概况">
+    <div class="lt-fact"><span class="lt-fact-k">数据截至</span><strong class="lt-fact-v" id="factAsOf">—</strong><span class="lt-fact-s" id="factAsOfSub">加载中</span></div>
+    <div class="lt-fact"><span class="lt-fact-k">生成时间</span><strong class="lt-fact-v" id="factGen">—</strong><span class="lt-fact-s">接口响应时间</span></div>
+    <div class="lt-fact"><span class="lt-fact-k">配置基金</span><strong class="lt-fact-v" id="factFunds">—</strong><span class="lt-fact-s" id="factFundsSub">—</span></div>
+    <div class="lt-fact"><span class="lt-fact-k">权重口径</span><strong class="lt-fact-v" id="factWeight">—</strong><span class="lt-fact-s">权重来自 config/funds.json，未填按等权</span></div>
+    <div class="lt-fact" id="factRulesBox"><span class="lt-fact-k">自设规则</span><strong class="lt-fact-v" id="factRules">—</strong><span class="lt-fact-s" id="factRulesSub">—</span></div>
+  </section>
+
+  <section class="panel lt-error hidden" id="errorSec" role="alert" aria-labelledby="errorTitle">
+    <div class="lt-error-head">
+      <span class="lt-error-ico" aria-hidden="true">!</span>
+      <div>
+        <h2 id="errorTitle">加载失败</h2>
+        <p class="lt-error-msg" id="errorMsg"></p>
+      </div>
+    </div>
+    <p class="lt-error-hint" id="errorHint"></p>
+    <div class="lt-error-actions">
+      <button type="button" class="lt-btn lt-btn-accent" id="retryBtn">重试</button>
+    </div>
+  </section>
+
+  <section class="panel lt-empty hidden" id="emptySec" aria-labelledby="emptyTitle">
+    <span class="lt-kicker">开始使用</span>
+    <h2 id="emptyTitle">还没有基金配置</h2>
+    <p class="lt-empty-lead" id="emptyLead">长期持有参考台按 <code>config/funds.json</code> 生成读数。当前没有可用配置，按下面三步开始，不需要修改任何代码。</p>
+    <p class="lt-empty-msg" id="emptyMsg"></p>
+    <ol class="lt-steps">
+      <li>
+        <span class="lt-step-no" aria-hidden="true">1</span>
+        <div class="lt-step-body">
+          <h3>复制示例配置</h3>
+          <p>在项目根目录执行（PowerShell）：</p>
+          <pre class="lt-code"><code>Copy-Item config\funds.example.json config\funds.json</code></pre>
+          <p>也可以手动新建 <code>config/funds.json</code>。该文件是本地个人配置，仅保存基金代码与自设规则。</p>
+        </div>
+      </li>
+      <li>
+        <span class="lt-step-no" aria-hidden="true">2</span>
+        <div class="lt-step-body">
+          <h3>编辑基金代码与可选规则</h3>
+          <p><code>funds</code> 中每一项至少填写 6 位字符串 <code>code</code>，名称、类型与跟踪指数会自动解析：场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强等「指数型-股票」基金都只需填代码即可参与全部统计（如 <code>110020</code>、<code>000961</code>、<code>000478</code>）。跟踪指数解析不出时，再手动填写 <code>index</code> 或 <code>index_code</code>。主动基金（股票型 / 混合型等）默认不纳入；若在该条显式填写 <code>index</code> 或 <code>index_code</code>，会以「参考指数代理」口径纳入并显著标注（不代表真实持仓穿透或净值）。<code>weight</code> 要么每一只都填（按相对值归一化），要么全部省略（按等权）。<code>policy</code> 为可选的个人规则：<code>targets</code> 目标权重、<code>deviation_pp</code> 偏离容忍度、<code>drawdown_review_pct</code> 回撤复核阈值。</p>
+        </div>
+      </li>
+      <li>
+        <span class="lt-step-no" aria-hidden="true">3</span>
+        <div class="lt-step-body">
+          <h3>刷新长期数据并回到本页</h3>
+          <p>运行 <code>python -m ingest.longterm_refresh</code> 生成或更新长期数据缓存，也可以点击页面顶部「刷新长期数据」；完成后刷新本页。没有配置规则也可以先查看持仓、估值与回撤读数。</p>
+        </div>
+      </li>
+    </ol>
+    <details class="lt-details">
+      <summary>查看示例配置（config/funds.example.json）</summary>
+      <pre class="lt-code lt-example"><code id="emptyExample"></code></pre>
+      <p class="lt-hint">示例内容仅供参考，以仓库中的 config/funds.example.json 为准。</p>
+    </details>
+    <details class="lt-details">
+      <summary>常见问题：场外基金、ETF 联接、LOF、指数增强与主动基金如何计入？</summary>
+      <dl class="lt-faq-list">
+        <dt>场外基金只填代码能自动识别吗？</dt>
+        <dd>能。指数型-股票的场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强都只需填 6 位 code；页面会显示「按跟踪指数」映射并计入暴露、估值、回撤与纪律（估值与回撤按跟踪指数口径）。</dd>
+        <dt>场外基金没有每日份额，资金面还能看吗？</dt>
+        <dd>能，但口径不同：直接口径只统计配置基金自身，场外基金无本地日度份额时如实显示覆盖缺口与样本不足；同时提供独立的「场内 ETF 指数代理口径」，用监测池中跟踪同一指数的场内 ETF 真实份额变化作参考，显著标注为代理数据，不代表场外基金真实申赎，也不是你的账户收益。</dd>
+        <dt>主动基金（股票型 / 混合型等）怎么处理？</dt>
+        <dd>默认不纳入统计。若你在该条显式填写 index 或 index_code 且可归一为支持指数，则显示为「参考指数代理（manual_proxy）」，在暴露、估值、回撤与纪律处注明按参考指数代理、非真实持仓穿透或净值；参考指数不在支持映射内时仍不纳入。</dd>
+        <dt>自动解析不出跟踪指数怎么办？</dt>
+        <dd>在该条配置中手动填写 index（规范指数名，如 沪深300、中证500、上证50）或 index_code（6 位指数代码）；index_code 为准。手动参考指数只改变展示与代理口径，不会把主动基金变成指数基金。</dd>
+        <dt>哪些读数不是真实持仓或真实净值？</dt>
+        <dd>指数前十大成分、基金季报前十大重仓均为披露口径下界；场外 / 联接 / 增强 / LOF 按跟踪指数代理，主动基金的参考指数代理，均不代表真实持仓穿透或基金净值；「组合指数代理」与「场内 ETF 份额代理」也不是真实账户收益。</dd>
+      </dl>
+    </details>
+  </section>
+
+  <div class="lt-loading hidden" id="loadingSec" role="status"><span class="lt-spinner" aria-hidden="true"></span><span id="loadingText">加载中…</span></div>
+
+  <div class="lt-sections" id="sections">
+    <section class="panel lt-panel" id="holdingsSec" aria-labelledby="holdingsTitle">
+      <div class="panel-head">
+        <h2 id="holdingsTitle"><span class="no">01</span>我的持仓</h2>
+        <div class="panel-meta" id="holdingsMeta"></div>
+      </div>
+      <div class="panel-body" id="holdingsBody"></div>
+    </section>
+
+    <section class="panel lt-panel" id="valuationSec" aria-labelledby="valuationTitle">
+      <div class="panel-head">
+        <h2 id="valuationTitle"><span class="no">02</span>估值与赔率</h2>
+        <div class="panel-meta" id="valuationMeta"></div>
+      </div>
+      <div class="panel-body" id="valuationBody"></div>
+    </section>
+
+    <section class="panel lt-panel" id="riskSec" aria-labelledby="riskTitle">
+      <div class="panel-head">
+        <h2 id="riskTitle"><span class="no">03</span>回撤与位置</h2>
+        <div class="panel-meta" id="riskMeta"></div>
+      </div>
+      <div class="panel-body" id="riskBody"></div>
+    </section>
+
+    <section class="panel lt-panel" id="flowsSec" aria-labelledby="flowsTitle">
+      <div class="panel-head">
+        <h2 id="flowsTitle"><span class="no">04</span>阶段资金面<span class="lt-head-tag">周度参考</span></h2>
+        <div class="panel-meta" id="flowsMeta"></div>
+      </div>
+      <div class="panel-body" id="flowsBody"></div>
+    </section>
+
+    <section class="panel lt-panel" id="disciplineSec" aria-labelledby="disciplineTitle">
+      <div class="panel-head">
+        <h2 id="disciplineTitle"><span class="no">05</span>纪律与再平衡</h2>
+        <div class="panel-meta" id="disciplineMeta"></div>
+      </div>
+      <div class="panel-body" id="disciplineBody"></div>
+    </section>
+  </div>
+
+  <details class="panel lt-faq hidden" id="faqSec">
+    <summary>常见问题：场外基金、ETF 联接、LOF、指数增强与主动基金如何计入？</summary>
+    <dl class="lt-faq-list">
+      <dt>场外基金只填代码能自动识别吗？</dt>
+      <dd>能。指数型-股票的场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强都只需填 6 位 code；页面会显示「按跟踪指数」映射并计入暴露、估值、回撤与纪律（估值与回撤按跟踪指数口径）。</dd>
+      <dt>场外基金没有每日份额，资金面还能看吗？</dt>
+      <dd>能，但口径不同：直接口径只统计配置基金自身，场外基金无本地日度份额时如实显示覆盖缺口与样本不足；同时提供独立的「场内 ETF 指数代理口径」，用监测池中跟踪同一指数的场内 ETF 真实份额变化作参考，显著标注为代理数据，不代表场外基金真实申赎，也不是你的账户收益。</dd>
+      <dt>主动基金（股票型 / 混合型等）怎么处理？</dt>
+      <dd>默认不纳入统计。若你在该条显式填写 index 或 index_code 且可归一为支持指数，则显示为「参考指数代理（manual_proxy）」，在暴露、估值、回撤与纪律处注明按参考指数代理、非真实持仓穿透或净值；参考指数不在支持映射内时仍不纳入。</dd>
+      <dt>自动解析不出跟踪指数怎么办？</dt>
+      <dd>在该条配置中手动填写 index（规范指数名，如 沪深300、中证500、上证50）或 index_code（6 位指数代码）；index_code 为准。手动参考指数只改变展示与代理口径，不会把主动基金变成指数基金。</dd>
+      <dt>哪些读数不是真实持仓或真实净值？</dt>
+      <dd>指数前十大成分、基金季报前十大重仓均为披露口径下界；场外 / 联接 / 增强 / LOF 按跟踪指数代理，主动基金的参考指数代理，均不代表真实持仓穿透或基金净值；「组合指数代理」与「场内 ETF 份额代理」也不是真实账户收益。</dd>
+    </dl>
+    <p class="lt-hint">以上为口径说明；各区块的来源、截止日与降级提示以接口返回与页面标注为准。</p>
+  </details>
+</main>
+
+<footer class="footer lt-footer">
+  <p class="disclaimer" id="footerDisclaimer">本页仅基于公开数据做事实监测与用户自设规则提示，不构成投资建议，也不代表任何机构持仓或交易确认。</p>
+  <p class="lt-footer-line">仅信息参考，不构成投资建议；指数/份额数据为代理口径，非真实账户收益。</p>
+  <p class="lt-footer-note">公开数据可能延迟或调整，以数据源为准。页面只在打开或手动刷新时更新，不会在盘中自动轮询。</p>
+  <ul class="lt-source-list" id="footerSources" aria-label="数据来源"></ul>
+  <p class="lt-footer-links">
+    <a href="/">← 返回盘中看板</a>
+    <a href="/static/glossary.html?v=0.3.0#longterm" target="_blank" rel="noopener">长期持有指标说明</a>
+  </p>
+</footer>
+
+<div class="lt-toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/vendor/echarts.min.js"></script>
+<script type="module" src="/static/longterm.js?v=0.3.0"></script>
+</body>
+</html>

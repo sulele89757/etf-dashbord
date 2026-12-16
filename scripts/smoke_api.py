@@ -1,7 +1,8 @@
 """接口冒烟测试：逐条请求本地服务并打印关键读数。
 
-用途：改完接口后一条命令确认 9 个端点都通、数字没跑偏。
+用途：改完接口后一条命令确认既有 10 个业务接口与长期持有参考台接口都通、数字没跑偏。
 用法：python scripts/smoke_api.py [--base http://127.0.0.1:8770]
+只读：只发 GET，不触发 /api/longterm/refresh（刷新会外呼并写 data/ 缓存）。
 """
 from __future__ import annotations
 
@@ -72,6 +73,19 @@ def main() -> None:
           f"结论={conclusion.get('headline')}({conclusion.get('key')}) "
           f"倍数={metrics.get('ratio_vs_avg20')} 净买入={metrics.get('net_buy_total')} "
           f"明日条件={len(review.get('next_day') or [])} 条")
+
+    # 长期持有参考台（只读）：空配置 / 就绪两态都打印；不触发刷新，避免冒烟产生外呼与缓存写入
+    status, longterm = api("/api/longterm/overview")
+    if longterm.get("state") == "empty_config":
+        print(f"[longterm] {status} state=empty_config "
+              f"warnings={[w['code'] for w in longterm.get('warnings', [])]}")
+    else:
+        print(f"[longterm] {status} state={longterm.get('state')} as_of={longterm.get('as_of')} "
+              f"基金={len(longterm.get('funds', []))} 估值={len(longterm.get('valuation', []))} "
+              f"warnings={len(longterm.get('warnings', []))} 纪律条目={len(longterm.get('discipline', []))}")
+    status, lt_status = api("/api/longterm/refresh/status")
+    print(f"[longterm/refresh/status] {status} running={lt_status.get('running')} "
+          f"ok={lt_status.get('ok')} message={lt_status.get('message')}")
 
 
 if __name__ == "__main__":

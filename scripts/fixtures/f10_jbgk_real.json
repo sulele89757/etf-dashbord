@@ -1,0 +1,46 @@
+{
+  "source": "天天基金 F10 jbgk_{code}.html 实测响应摘录（真实页面 title / 基金类型 / 跟踪标的 片段）",
+  "fetched_at": "2026-12-16",
+  "funds": {
+    "110020": {
+      "title": "<title>易方达沪深300ETF联接A(110020)基金基本概况 _ 基金档案 _ 天天基金网</title>",
+      "type_row": "<th>基金类型</th><td>指数型-股票</td>",
+      "tracked_row": "<th>跟踪标的</th><td>沪深300指数</td>"
+    },
+    "000961": {
+      "title": "<title>天弘沪深300ETF联接A(000961)基金基本概况 _ 基金档案 _ 天天基金网</title>",
+      "type_row": "<th>基金类型</th><td>指数型-股票</td>",
+      "tracked_row": "<th>跟踪标的</th><td>沪深300指数</td>"
+    },
+    "163407": {
+      "title": "<title>兴全沪深300指数(LOF)A(163407)基金基本概况 _ 基金档案 _ 天天基金网</title>",
+      "type_row": "<th>基金类型</th><td>指数型-股票</td>",
+      "tracked_row": "<th>跟踪标的</th><td>沪深300指数</td>"
+    },
+    "510300": {
+      "title": "<title>沪深300ETF华泰柏瑞(510300)基金基本概况 _ 基金档案 _ 天天基金网</title>",
+      "type_row": "<th>基金类型</th><td>指数型-股票</td>",
+      "tracked_row": "<th>跟踪标的</th><td>沪深300指数</td>"
+    },
+    "001548": {
+      "title": "<title>天弘上证50ETF联接A(001548)基金基本概况 _ 基金档案 _ 天天基金网</title>",
+      "type_row": "<th>基金类型</th><td>指数型-股票</td>",
+      "tracked_row": "<th>跟踪标的</th><td>上证50指数</td>"
+    },
+    "110003": {
+      "title": "<title>易方达上证50增强A(110003)基金基本概况 _ 基金档案 _ 天天基金网</title>",
+      "type_row": "<th>基金类型</th><td>指数型-股票</td>",
+      "tracked_row": "<th>跟踪标的</th><td>上证50指数</td>"
+    },
+    "000478": {
+      "title": "<title>建信中证500指数增强A(000478)基金基本概况 _ 基金档案 _ 天天基金网</title>",
+      "type_row": "<th>基金类型</th><td>指数型-股票</td>",
+      "tracked_row": "<th>跟踪标的</th><td>中证500指数</td>"
+    },
+    "110022": {
+      "title": "<title>易方达消费行业股票A(110022)基金基本概况 _ 基金档案 _ 天天基金网</title>",
+      "type_row": "<th>基金类型</th><td>股票型</td>",
+      "tracked_row": "<th>跟踪标的</th><td style=\"color: #808080;\">该基金无跟踪标的</td>"
+    }
+  }
+}

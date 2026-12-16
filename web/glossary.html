@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>面板说明 · 状态与名词解释 · 国家队 ETF 资金监测看板</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1014'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23F5D06F'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/styles.css?v=0.2.2">
+<link rel="stylesheet" href="/static/styles.css?v=0.3.0">
 <style>
   html { scroll-behavior: smooth; scroll-padding-top: 120px; }
   body { min-height: 100%; }
@@ -419,6 +419,7 @@
     <a href="#cards">02 分指数异动</a>
     <a href="#topup">03 托底信号</a>
     <a href="#daily">04 日度资金全景</a>
+    <a href="#longterm">长期持有参考台</a>
     <a href="#rules">口径与局限</a>
   </nav>
 
@@ -767,6 +768,108 @@
         </tbody>
       </table>
     </div>
+  </section>
+
+  <section class="doc-section reveal" id="longterm">
+    <header class="sec-head">
+      <span class="sec-index">05</span>
+      <div>
+        <h2>长期持有参考台</h2>
+        <p class="sec-kicker">Long-term holdings reference</p>
+      </div>
+    </header>
+    <p class="sec-lead">独立页面「长期持有」按 <code class="doc-code">config/funds.json</code> 只读展示持仓穿透、估值与回撤位置、阶段资金面，以及你自己设定的纪律规则状态。它只做公开数据事实监测与用户自设规则提示，不构成投资建议，不做自动交易，也不输出带操作指令或预测性质的措辞。</p>
+
+    <div class="legend-bar">
+      <span><b>入口</b>：主看板顶栏「长期持有」；页面顶部可返回「盘中看板」或打开本说明。</span>
+      <span><b>刷新</b>：页面只在打开或点击「刷新长期数据」时更新，不在盘中自动轮询外网。</span>
+      <span><b>权重</b>：来自 <span class="doc-code">config/funds.json</span>，未填 weight 时按等权展示；是相对仓位，不是金额或市值。</span>
+      <span><b>场外基金</b>：场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强都只需填 6 位代码；主动基金可按配置的参考指数代理，并显著标注。</span>
+    </div>
+
+    <div class="formula-grid two">
+      <div class="formula">
+        <div class="formula-k">配置与权重</div>
+        <div class="formula-v">a_i = weight_i / Σ weight；未填 weight 时每条取 1</div>
+        <p class="formula-s">仅填 6 位 code 时自动解析名称、类型与跟踪指数；可手动填 name / index / index_code 覆盖。weight 必须全部填写或全部省略。类型含「指数型-股票」的场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强一律按跟踪指数口径（mapping_mode=tracked_index）参与聚合；非场内 ETF 的指数基金附 INDEX_FUND_PROXY_CALIBER 说明「按跟踪指数代理，非真实持仓穿透，也不代表基金净值」。非指数型主动基金默认不纳入（unsupported）；若显式填写 index 或 index_code 且归一为已支持指数，则以参考指数代理（mapping_mode=manual_proxy）纳入并附 REFERENCE_INDEX_PROXY 警告；不在已支持映射内仍不纳入。</p>
+      </div>
+      <div class="formula">
+        <div class="formula-k">指数暴露与集中度</div>
+        <div class="formula-v">E_k = 100 × Σ a_i（跟踪指数 k）；HHI = Σ p_k²；N_eff = 1 / HHI</div>
+        <p class="formula-s">p_k 为指数 k 在已解析暴露中的占比。同指数重复暴露 = 有 2 只及以上基金跟踪的指数暴露合计。已解析权重不足 100% 时集中度标为 partial，同时展示未识别权重，不把部分覆盖当作完整组合。</p>
+      </div>
+      <div class="formula">
+        <div class="formula-k">估值与赔率</div>
+        <div class="formula-v">ERP = 100 / PE(TTM) − 10 年期国债收益率；分位 = 小于当前值的观测数 ÷ 样本数 × 100%</div>
+        <p class="formula-s">PE(TTM) 以中证指数官网为主源，未覆盖指数（如创业板指、深证100）用蛋卷；PB、股息率、ROE 以蛋卷为主源。分位窗口为数据截止日前近 10 个日历年（不足 10 年用全部可得样本），按日频或周频分别标注样本数。缺失单元格显示「暂无估值 / 暂无历史分位」，不以 0 代替。</p>
+      </div>
+      <div class="formula">
+        <div class="formula-k">回撤与风险</div>
+        <div class="formula-v">距 1 年高点回撤 = (收盘 ÷ 近 365 天最高收盘 − 1) × 100%</div>
+        <p class="formula-s">距 3 年高点回撤同理取 1095 天；全样本最大回撤给出峰、谷与是否收复；200 日均线偏离 = (收盘 ÷ MA200 − 1) × 100%；已实现波动率为 20 / 60 / 250 个日对数收益的样本标准差 × √252。全部基于本地指数日线（价格指数，不含分红）。</p>
+      </div>
+    </div>
+
+    <h3>长期参考台的模块</h3>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>模块 / 字段</th><th>含义与读法</th></tr></thead>
+        <tbody>
+          <tr><td>映射模式（mapping_mode）</td><td>tracked_index：按跟踪指数口径，适用于指数型-股票的场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强；manual_proxy：参考指数代理，适用于主动基金在配置中手动填写已支持的 index / index_code；null：不参与聚合（主动基金未指定参考指数、参考指数不在支持映射内、跟踪指数未识别）。manual_proxy 在暴露、估值、回撤与纪律处均标注「按参考指数代理，非真实持仓穿透或净值」，不计入指数前十大成分口径，但其实际季报前十大重仓仍参与基金重仓重叠参考。</td></tr>
+          <tr><td>我的持仓</td><td>基金配置清单（代码、名称、类型、跟踪指数、映射模式、风格、权重、解析来源）、按指数暴露、风格占比（大盘 / 中小盘 / 成长 / 未分类，项目自定展示分组，非官方风格分类）、同指数重复暴露、集中度（HHI、有效指数数、Top1 / Top3、基金层 HHI）。非场内 ETF 的指数基金在行内附「按跟踪指数代理」口径说明；主动基金手动指定参考指数时行内显示「参考指数代理」徽标与警告。</td></tr>
+          <tr><td>股票级重叠</td><td>两套披露口径分开列示：① 中证指数官网前十大成分（仅覆盖中证 / 上证系列）；② 天天基金 F10 季报前十大重仓（报告期滞后）。加权重叠下界 = 公共股票 Σ min(权重A, 权重B)，只是披露前十大口径下的下界，不是全持仓重叠，也不是实时持仓；无数据显示「暂无成分披露 / 暂无基金持仓披露」。季报重仓权重经值域校验，异常缓存（权重不在 (0,100] 或旧年度错列）会被忽略并列入 invalid_holdings / uncovered_fund_codes，不展示异常数值、不参与重叠，页面提示未通过校验的原因。</td></tr>
+          <tr><td>PE(TTM) / PB / 股息率 / ROE</td><td>PE 为滚动市盈率（倍），PB 为市净率（倍），股息率与 ROE 为百分比。每格旁标注来源与截止日；不同指数 PE 来源可能不同，跨指数比较时结合来源与截止日。股息率历史分位暂无可靠公开源，只展示当前股息率。</td></tr>
+          <tr><td>历史分位</td><td>当前值在近 10 年窗口中的位置（0% 最低、100% 最高），按严格小于当前值的观测占比计算。它只说明当前读数的历史相对位置，不代表贵贱判断或未来走势。</td></tr>
+          <tr><td>距高点回撤 / 最大回撤</td><td>回撤为负值，幅度 = 绝对值。距 1 年 / 3 年高点回撤给出窗口内最高收盘日；全样本最大回撤给出前高日、谷底日，以及谷底后首次收复前高的日期（未收复显示「尚未收复」）。</td></tr>
+          <tr><td>MA200 偏离 / 波动率</td><td>200 日均线偏离为正表示收盘高于近 200 日均线；样本不足 200 日不计算。波动率为 20 / 60 / 250 日已实现波动率年化值，样本不足对应窗口时为空。</td></tr>
+          <tr><td>组合指数代理</td><td>用配置的相对权重（按指数合并归一化）与跟踪指数收盘价构造的合成指数，基期 1000 点、恒定权重每日再平衡。它用价格指数收益代理基金净值，不含管理费、托管费、交易成本、分红、跟踪误差与折溢价，也不是用户真实账户的长期持有路径；页面同时给出权重构成、假设与「非真实账户收益」提示。未接入个人成本价与持仓市值，不计算个人账户持有收益回撤。</td></tr>
+          <tr><td>阶段资金面（周度参考）</td><td>直接口径（configured_funds）：范围仅限配置基金自身，净申赎估算 =（本日份额 − 上一快照份额）× 本日收盘价，正数为净申购估算、负数为净赎回估算；收盘价仅用于近似净值，折溢价与费用未计。场外基金通常无本地日度份额与收盘价序列，会列入 coverage.missing，使直接口径合计不完整、累计样本不足；页面如实显示覆盖缺口与「样本不足 / 暂无有效单日」，不以 0 代替。这是估算值，不是基金公司公布的申赎数据。</td></tr>
+          <tr><td>场内 ETF 指数代理口径（flows.etf_proxy）</td><td>当场外基金为主、直接口径合计不完整时，作为阶段资金面的主要可用展示；与直接口径并列、独立，不合并、不互相覆盖。按持有基金跟踪的指数（含 manual_proxy），从监测池选跟踪该指数的场内 ETF：优先核心池（core）全部，没有核心池标的时用观察池（watch_only）全部，跨指数去重、每只 ETF 只计一次；用代理 ETF 的真实份额变化 × 当日收盘估算净申赎。页面原样显著展示 label、notice 与 basis：场内 ETF 份额代理，仅反映所跟踪指数的场内 ETF 份额变化，不代表场外基金真实申赎，也不是账户收益或交易确认。指数覆盖表列出跟踪指数、暴露权重、代理 ETF、covered/total、缺失或历史不足与状态；合计只对全部代理 ETF 完整且份额可信的单日给数值，覆盖不全时累计 / 连续 / 广度 / 托底如实为空，按指数表只让覆盖完整的指数独立给数值。status=unavailable 时显示原因，不显示 0，不报错。</td></tr>
+          <tr><td>5 / 20 日累计净申赎</td><td>只累加严格的相邻单日（span_days = 1）且覆盖齐全、份额可信的完整估算；最近 N 个交易日每一天都有效才显示数值，否则显示「样本不足 · n/N 日」或「份额源未日更」。当前份额样本很短，20 日累计通常不足，不用已有天数合计代替。</td></tr>
+          <tr><td>连续净申购 / 广度</td><td>连续净申购从最新完整单日向前逐日检查，估算为正则计数 +1，遇到非正、缺口或无效日即停；净申购广度 = 最新完整单日份额增加的基金只数 ÷ 有效覆盖只数。</td></tr>
+          <tr><td>托底日（观察标签）</td><td>沿用主看板叫法：配置基金某个完整单日有效净申赎估算额超过阈值（<span class="doc-code">quant/config.json:topup_threshold</span>，当前 100 亿元）即记为一个观察标签，不是对任何机构行为、托底资金或未来走势的确认；统计范围与主看板不同，同一天结果可能不同。</td></tr>
+          <tr><td>跨期差额（bridged）</td><td>相邻两次份额快照相隔多个交易日（快照缺口）产生的累计差额，单独灰显列示；不是单日流量，不计入日柱、累计、连续天数、广度与托底日判定，也不会被当作 0。</td></tr>
+          <tr><td>份额源未日更</td><td>同一市场（沪 / 深）≥ 70% 的可比标的份额在两日间未变化，判为份额行情未按日更新；对应单日估算、广度、连续天数与累计不显示数字。缺失日期不画 0 值柱。</td></tr>
+          <tr><td>风格相对强弱</td><td>价格口径，不是资金流：组收益为组内可得指数 5 / 20 / 60 个交易日区间收益的等权平均，相对强弱 = 组收益 − 上证综指同窗口收益（pp），按 20 日相对强弱给出 1 为最强的排名；窗口以数据截止日为终点，不按周五重采样。</td></tr>
+          <tr><td>数据摘要</td><td>按当前接口数据确定性拼装的文本，只复述配置、暴露、估值、回撤、资金面与自设规则状态，不含操作提示，可一键复制。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>纪律提醒：只陈述事实与用户自设规则</h3>
+    <p class="sec-lead">纪律与再平衡项只在你自己填写 <span class="doc-code">config/funds.json</span> 的 <span class="doc-code">policy</span> 后出现。页面不会填入默认阈值，也不输出任何操作指令。</p>
+    <div class="formula-grid two">
+      <div class="formula">
+        <div class="formula-k">再平衡偏离（按指数）</div>
+        <div class="formula-v">偏离 = 实际指数暴露 E_k − 自设目标权重；|偏离| ≥ deviation_pp 时标记「超出容忍带」</div>
+        <p class="formula-s">targets 可按指数代码或规范指数名填写相对目标权重，页面归一化到合计 100%。未设 targets 或无 deviation_pp 时不判定；已持有指数没有目标时显示「未设目标」，仍可展示偏离数值。</p>
+      </div>
+      <div class="formula">
+        <div class="formula-k">回撤复核（跟踪指数或组合代理）</div>
+        <div class="formula-v">回撤幅度 = |距 1 年高点回撤|；幅度 ≥ drawdown_review_pct 时标记「触及复核线」</div>
+        <p class="formula-s">每只可解析基金按跟踪指数各一条，组合指数代理可得时追加一条。阈值未设时不判定；缺回撤读数时显示「未评估」。这只是你自设的复核提醒，不是交易指令。</p>
+      </div>
+    </div>
+
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>状态 / 触发条件</th><th>页面含义</th></tr></thead>
+        <tbody>
+          <tr><td><span class="doc-chip chip-amber no-dot">超出容忍带 / 触及复核线</span></td><td>你设定的条件成立（含等于阈值）。仅表示规则条件成立，不代表任何操作指令，也不构成投资建议。</td></tr>
+          <tr><td><span class="doc-chip no-dot">未超容忍带 / 未触及复核线</span></td><td>当前读数未达到你设定的阈值，规则未成立。</td></tr>
+          <tr><td><span class="doc-chip chip-watch no-dot">未设目标 / 未设容忍度 / 未设复核线</span></td><td>对应字段未在 policy 中配置或指数不在 targets 内，页面不做该项判定，也不会替你填入默认阈值。</td></tr>
+          <tr><td><span class="doc-chip no-dot">缺回撤读数 / 未评估</span></td><td>缺少计算该规则所需的暴露或回撤读数，暂不判定。</td></tr>
+          <tr><td><span class="doc-chip chip-red no-dot">配置校验失败（HTTP 422）</span></td><td>config/funds.json 语法或 schema 不合法（如 code 非 6 位字符串、重复、weight 只填一部分、policy 数值非法）。页面展示校验原因与修正指引，不返回半成品，也不展示误导性的默认组合。</td></tr>
+          <tr><td><span class="doc-chip no-dot">空配置</span></td><td>未找到 config/funds.json 或 funds 为空：页面只显示三步配置引导与示例配置，不显示任何误导性读数。</td></tr>
+          <tr><td><span class="doc-chip chip-amber no-dot">已降级 / 不纳入统计</span></td><td>单条基金元数据或跟踪指数未完全解析时该行标「已降级」，可刷新缓存或在配置中补 name / index / index_code；非指数型基金标「不纳入统计」，不计入聚合，其余基金照常。</td></tr>
+          <tr><td><span class="doc-chip no-dot">暂无估值 / 暂无历史分位</span></td><td>公开数据源未覆盖该字段或该指数，不以 0 或推测值代替；其他指数和其他字段照常展示。</td></tr>
+          <tr><td><span class="doc-chip chip-amber no-dot">样本不足 / 份额源未日更</span></td><td>累计所需完整单日不足，或份额行情未按日更新；相关数值为空并说明原因，不把缺失当作 0。</td></tr>
+          <tr><td><span class="doc-chip no-dot">代理可用 / 部分覆盖 · 合计不完整 / 暂无代理数据</span></td><td>场内 ETF 指数代理口径的合计状态：ok 为全部跟踪指数覆盖完整且有有效单日；partial 为有代理份额历史但覆盖不全（或仅跨期、未日更、无有效单日）；unavailable 为无跟踪指数、无代理 ETF 或均无份额历史。部分覆盖时只展示覆盖完整指数的按指数数据，合计不显示数值、不以 0 代替。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout"><span><b>合规口径：</b>长期持有参考台只做公开数据事实监测与用户自设规则提示，不构成投资建议，不代表任何机构持仓或交易确认；不使用带操作指令或预测性质的措辞，也不提供自动交易。指数与份额数据为代理或估算口径，非真实账户收益。</span></div>
   </section>
 
   <section class="doc-section reveal" id="rules">

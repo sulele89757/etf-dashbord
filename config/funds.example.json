@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "funds": [
+    { "code": "110020", "weight": 25 },
+    { "code": "000961", "weight": 15 },
+    { "code": "163407", "weight": 10 },
+    { "code": "510300", "weight": 5 },
+    { "code": "001548", "weight": 15 },
+    { "code": "110003", "weight": 10 },
+    { "code": "000478", "weight": 20 }
+  ],
+  "policy": {
+    "targets": {
+      "000300": 45,
+      "000016": 25,
+      "000905": 30
+    },
+    "deviation_pp": 5,
+    "drawdown_review_pct": 15
+  }
+}

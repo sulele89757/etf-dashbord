@@ -31,12 +31,16 @@ from quant import anomaly  # noqa: E402
 from ingest import watchlist as watchlist_mod  # noqa: E402
 from ingest.source_tencent import fetch_snapshot  # noqa: E402
 from server.db import DB_PATH, connect  # noqa: E402
+# 长期持有参考台：独立路由模块（只读本地库与 data/ 下外部缓存），仅注册路由，不改既有 /api/* 语义
+from server import longterm as longterm_mod  # noqa: E402
 
 WEB_DIR = os.path.join(ROOT, "web")
 BACKTEST_PATH = os.path.join(ROOT, "quant", "backtest_result.json")
 TTL_SECONDS = 20
 
 app = FastAPI(title="国家队 ETF 资金监测看板", docs_url=None, redoc_url=None)
+# 注册长期持有参考台路由（/api/longterm*）；既有路由、缓存与自选逻辑保持不变
+app.include_router(longterm_mod.router)
 _cache: dict[str, tuple[float, object]] = {}
 _cache_lock = threading.Lock()
 _local = threading.local()

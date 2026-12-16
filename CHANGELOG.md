@@ -2,6 +2,61 @@
 
 格式参考 Keep a Changelog；分类固定为 新增 / 变更 / 修复 / 移除 / 安全。
 
+## [0.3.0] - 2026-12-16
+
+### 新增
+
+- **长期持有参考台后端与数据层**（无破坏性变更，无需迁移；既有 `/api/*` 字段语义不变，`server/app.py` 仅新增 `from server import longterm` 与 `app.include_router(longterm.router)` 两处最小接入）：
+  - 配置：`config/funds.json` 为用户运行期配置（已 gitignore；示例 `config/funds.example.json`）。支持只填 6 位基金代码自动解析名称/类型/跟踪指数（F10 缓存 → 本地 `etf_basic` + `meta.index_map` → 代码回退），支持手动 `name` / `index` / `index_code` 覆盖、可选 `weight`（全有或全无：全缺省等权、部分提供 422）、可选 `policy`（`targets` 归一化到 100%、`deviation_pp`、`drawdown_review_pct`）。JSON 语法或 schema 错误返回 422 中文原因；文件不存在或 `funds=[]` 返回 200 `state="empty_config"` 空态；单条元数据缺失/类型不支持按条降级为 `degraded`/`unsupported`，不阻塞其他条目。`config/watchlist.json` 全部行为保持不变。
+  - 持仓穿透（`server/longterm.py`）：基金 → 指数/风格映射、指数暴露、风格分组（大盘/中小盘/成长/未分类，和为 100%）、同指数重复暴露、集中度（指数 HHI / 有效指数数 / Top1 / Top3 / 基金 HHI，部分覆盖标 `partial`）；股票级重叠分两套披露口径：指数前十大成分重叠（中证官网 `top10new`，未覆盖指数列 `uncovered_index_codes`）与基金季报前十大重仓重叠（天天基金 F10，占净值口径），均只给披露前十大口径的加权重叠下界。
+  - 估值与赔率：PE(TTM) 中证官网优先（快照 `peg` / `indexCsiDsPe` 日频）→ 蛋卷 `pe` 回退；PB/股息率/ROE 蛋卷为主、PB/股息率可回退中证快照；ERP = 100/PE − 10 年期国债收益率（东财数据中心 `EMM00166466`，距 as_of 超 10 自然日视为缺失）；PE/PB/ERP 历史分位按近 10 日历年窗口自算并返回 `*_percentile_window`（start/end/sample_n/frequency）；股息率历史分位恒为 `null`；缺失字段返回 `null` + `missing[]` + 状态 `ok/partial/unavailable`，来源与 `*_as_of` 随字段返回。
+  - 回撤与风险：只读 `index_daily` 计算各持有指数距 1/3 年高点回撤、全样本最大回撤（峰/谷/收复日）、200 日均线偏离、20/60/250 日已实现波动率；组合「指数代理」按实际权重合并指数、恒定权重每日再平衡、1000 起点，缺日线指数剔除并重新归一化（`partial` + `PROXY_PARTIAL`）；明确标注为指数代理、非用户真实基金账户收益。
+  - 阶段资金面：只读 `etf_share` / `etf_daily` / `index_daily` 与现有 70% 份额可信度规则，输出 5/20 日累计净申赎（窗口内每个交易日都有效完整才给数值，否则 `null` + `insufficient_history`/`stale`，不拿已有天数相加冒充）、连续净申购天数、净申购广度、托底日时间线（阈值读 `quant/config.json:topup_threshold`，跨期 `bridged` 永不参与）、按指数资金流、风格相对强弱（价格口径等权组收益 vs 上证综指，5/20/60 日与排名），以及样本起止日、快照日数、单日区间数、覆盖缺口与 `SHARE_SAMPLE_SHORT` / `SHARE_GAP_BRIDGED` / `SHARE_COVERAGE_PARTIAL` / `SHARE_STALE` / `HISTORY_INSUFFICIENT` 等提示。
+  - 纪律/再平衡提醒：按 `policy` 输出各持有指数偏离（pp）与容忍带触发状态（`triggered/ok/not_evaluated/not_configured`）、每只基金与组合代理距 1 年高点回撤是否触及自设复核阈值；未配置 `policy` 时全部为未配置状态；`message` 只陈述事实与用户自设规则状态，不生成买卖建议，并通过禁用词扫描。
+  - 接口：`GET /api/longterm/overview`（别名 `GET /api/longterm`）、`POST /api/longterm/refresh`（后台刷新，文件锁互斥，返回 `started=false` 表示已有任务）、`GET /api/longterm/refresh/status`；总览进程内 30 秒 TTL，按 `config/funds.json`、`data/dashboard.db`（含 `-wal`）、`data/longterm_market.json` 的 mtime 立即失效；GET 请求不外呼。
+  - 离线刷新：新增 `ingest/longterm_refresh.py`（`python -m ingest.longterm_refresh`，并发 ≤4、逐键容错、单源失败沿用旧缓存同一键并标 `carried_from` 与 `errors[]`、原子写 `data/longterm_market.json`、写刷新状态 `data/longterm_refresh_status.json`、文件锁 `data/longterm_market.json.lock`）与 `ingest/longterm_sources.py`（中证估值/PE 历史/前十大、蛋卷当前估值/PE-PB 周频历史、天天基金 F10 基本概况/季报重仓、东财 10Y 国债分页解析）。不写 `data/dashboard.db`。
+  - 测试：新增只读测试脚本 `scripts/test_longterm.py`（13 组用例：配置校验、别名/解析器、空配置、坏配置 422、仅代码解析与等权、目标偏离四状态与阈值边界、估值来源/分位/ERP/陈旧/不匹配/部分缺失、阶段资金样本短/stale/bridged/覆盖不全、刷新锁、真实库样例数值对账、生产库 sha256 前后一致与禁用词扫描）；`scripts/smoke_api.py` 增加长期台 overview 与 refresh status 只读冒烟。
+  - 文档与忽略：`docs/API_CONTRACT.md` 新增 §13 长期持有参考台接口契约；`README.md` 补充长期台功能、配置说明（`config/funds.json`）、刷新命令、外部源域名/代理、已知问题与合规声明；`.gitignore` 追加 `config/funds.json`、`data/longterm_market.json`（及 `.tmp`/`.lock`、刷新状态文件）。
+
+
+- **长期持有参考台前端页面与入口**（新增 `web/longterm.html`、`web/longterm.css`、`web/longterm.js`；更新 `web/index.html`、`web/glossary.html`；无破坏性变更，无需迁移）：
+  - 新增「长期持有参考台」独立页面（`/static/longterm.html`，`?v=0.3.0`，离线本地 ECharts）：① 我的持仓（基金配置清单与映射模式徽标、指数暴露、风格占比、同指数重复暴露、集中度、指数前十大与基金季报前十大重叠）；② 估值与赔率（PE/PB/股息率/ROE/ERP 与历史分位、来源与截止日、暂无估值降级）；③ 回撤与位置（距 1/3 年高点回撤、最大回撤、MA200 偏离、波动率与组合指数代理图）；④ 阶段资金面（直接口径配置基金 + 场内 ETF 指数代理口径 `flows.etf_proxy`：指数覆盖表、5/20 日累计、连续净申购、广度、托底日、日度柱与跨期桥接、按指数表、风格相对强弱、确定性摘要与复制）；⑤ 纪律与再平衡（自设规则状态、目标 vs 实际暴露、偏离与回撤复核或未配置引导）。所有代理读数显著标注「场内 ETF 份额代理，不代表场外基金真实申赎、非账户收益」与「参考指数代理，非真实持仓穿透或净值」。
+  - 场外基金文案与状态：解析表新增「映射模式」列（`tracked_index` 按跟踪指数 / `manual_proxy` 参考指数代理 / 不参与聚合 / 未映射），场外 ETF 联接、普通场外指数、LOF、指数增强不再显示为不支持；主动基金未配置参考指数时保留原因与填写 `index` / `index_code` 的建议；单条降级只影响该条。空配置三步引导与「查看示例配置」同步为场外为主示例，并新增场外基金 / 主动基金 / 参考指数代理 FAQ（页内常驻与空态各一处）。
+  - 状态与可用性：loading 骨架、空配置、422 配置校验失败、500 / 网络错误与重试、保留上次数据的重载失败提示、刷新成功 / 失败 / 轮询、部分降级与 `invalid_holdings` 值域校验忽略提示；深浅色主题（跟随系统 / 浅 / 深）、键盘可达与语义标签、1440 / 820 / 390 响应式无横向溢出、统一亿元 / 百分比 / 分位格式。
+  - 入口与说明：主看板顶栏 `web/index.html` 在保留「自选管理」「面板说明」的同时新增「长期持有」入口（新标签打开 `/static/longterm.html?v=0.3.0`）；`web/glossary.html` 新增长期指标说明章节（配置与场外基金、映射模式、直接口径与场内 ETF 指数代理口径、纪律状态与禁用措辞说明）；`index.html`、`glossary.html`、`longterm.html` 及新增静态资源统一 `?v=0.3.0`。
+
+### 变更
+
+- **长期持有参考台支持场外相关基金与主动基金参考指数代理**（`server/longterm.py`、`config/funds.example.json`、`docs/LONGTERM_SPEC.md` v1.1、`docs/API_CONTRACT.md` §13、`README.md`、`scripts/test_longterm.py`、`scripts/fixtures/f10_jbgk_real.json`；无破坏性变更，既有 `/api/*` 不变）：
+  - 类型口径：`type` 含「指数型-股票」的场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强一律 `supported=true`、`mapping_mode="tracked_index"`，按跟踪指数口径参与暴露/重叠/估值/回撤/资金面/纪律聚合，不再因名称含「联接/LOF/增强」或非 ETF 而排除；场外/联接/增强/LOF 附 `INDEX_FUND_PROXY_CALIBER`（info）中性说明「按跟踪指数代理，非真实持仓穿透，也不代表基金净值」。
+  - 主动基金：默认仍 `unsupported`、`mapping_mode=null`（`FUND_TYPE_UNSUPPORTED` 提示可手动填写参考指数）；若配置显式填写 `index`/`index_code` 且归一为已支持指数，则 `supported=true`、`mapping_mode="manual_proxy"`、`REFERENCE_INDEX_PROXY`（warn），按参考指数参与暴露/估值/回撤/目标偏离/组合代理，实际季报前十大重仓仍参与 `fund_top10` 重叠参考但不进入指数成分口径；手动参考指数不在已支持映射内 → 仍 `unsupported` + `PROXY_INDEX_UNSUPPORTED`（warn）。
+  - `funds[]` 新增 `mapping_mode` 字段（`tracked_index`｜`manual_proxy`｜`null`）；新增 warning code：`INDEX_FUND_PROXY_CALIBER`、`REFERENCE_INDEX_PROXY`、`PROXY_INDEX_UNSUPPORTED`。
+  - 示例 `config/funds.example.json` 改为以场外相关基金为主：110020（易方达沪深300ETF联接A）、000961（天弘沪深300ETF联接A）、163407（兴全沪深300指数(LOF)A）、001548（天弘上证50ETF联接A）、110003（易方达上证50增强A）、000478（建信中证500指数增强A），保留 510300（场内 ETF）作对照；实测解析暴露 沪深300 55% / 上证50 25% / 中证500 20%，重复暴露 80%；policy 目标 45/25/30 → 偏离 +10/0/−10pp（触发/未触发/触发）。
+  - 资金面覆盖提示：本地 `etf_share`/`etf_daily` 仅覆盖场内 ETF，场外基金会列入 `flows.coverage.missing`，按既有口径合计标记不完整（`net_flow_yi=null`）且不进入累计/托底/广度/连续天数；示例配置（场外为主）下资金面为「覆盖不全/样本不足」降级状态，页面需如实展示覆盖缺口而非 0。
+  - 测试：`scripts/test_longterm.py` 增至 16 组（新增场外指数基金映射与聚合、主动基金 `manual_proxy` 四种状态、真实库 + 示例配置检查；新增 `--live` 在线 F10 校验），F10 用真实响应摘录 fixture `scripts/fixtures/f10_jbgk_real.json`（110020/000961/163407/510300/001548/110003/000478/110022）。
+- **长期持有参考台阶段资金面新增「场内 ETF 指数代理口径」`flows.etf_proxy`**（`server/longterm.py`、`docs/LONGTERM_SPEC.md` v1.2 §2.5.1/§4、`docs/API_CONTRACT.md` §13.2、`README.md`、`scripts/test_longterm.py`；无破坏性变更，直接口径 `flows` 字段与降级行为保持不变）：
+  - 背景：场外基金（ETF 联接/普通指数/LOF/指数增强/主动基金）无日度份额，直接口径 `configured_funds` 在纯场外配置下必然 `partial`/全 `null`；为让阶段资金面仍可用，并列追加代理口径，不伪造场外基金份额、不覆盖直接口径。
+  - 规则：取 supported 基金映射到的 distinct 指数（`tracked_index` 与 `manual_proxy` 均计入）；每个指数从本地 `etf_basic` 监测池选跟踪它的场内 ETF——优先 `grp=core`，无 core 时用 watch 全部；跨指数并集去重、每只只算一次；用代理 ETF 的真实 `etf_share` 份额变化×`etf_daily.close` 估算净申赎，沿用 70% 份额可信度规则、`span_days=1` 才进累计/托底/广度/连续天数、跨期进 `bridged`、样本短照实。合计只对「全部代理 ETF 份额与收盘齐全且市场可信」的单日有效样本给数值，覆盖不全/无数据返回 `null` + `partial`/`unavailable`（不用个别 ETF 数据冒充完整）；`by_index[]` 每指数只取决于自己的代理 ETF，不因其它指数缺数据被阻塞。
+  - 强制标注：`etf_proxy.label="场内 ETF 指数代理口径"`、`basis`（选样/计算口径）、`notice`（「场内 ETF 份额代理：仅反映你持有基金所跟踪指数的场内 ETF 份额变化，不代表你持有的场外基金真实申赎，也不是你的账户收益或交易确认。」）；新增 warning code：`ETF_PROXY_CALIBER`（info）、`ETF_PROXY_COVERAGE_PARTIAL`（warn）、`ETF_PROXY_UNAVAILABLE`（warn）、`ETF_PROXY_SAMPLE_SHORT`（info）、`ETF_PROXY_STALE`（warn）。
+  - 字段：`scope="tracked_index_etf_proxy"`、`label`、`basis`、`notice`、`status`（ok/partial/unavailable）、`as_of`、`valuation`、`valuation_label`、`indices[]`（index/index_code/style/weight_pct/pool/etf_codes/etfs[{code,name,grp,share_rows,share_start,share_end,status}]/total/covered/with_share_series/missing/insufficient_history/status）、`etf_codes`、`etf_count`、`sample`、`trust`、`coverage`、`daily[]`、`bridged[]`、`cumulative`（5d/20d）、`net_subscription_streak`、`breadth`（`basis="proxy_etfs"`，含 `net_subscribe_indices/valid_indices`）、`topup`（沿用 `quant/config.json` 阈值，按代理 ETF 合计判断，口径写入 note/文档）、`by_index[]`（每指数最新单日/5 日/20 日/状态/覆盖）、`warnings[]`。
+  - 实测（示例场外为主配置，2026-12-15）：跟踪 沪深300/上证50/中证500 → 代理 ETF 8 只（159919、510300、510310、510330、510050、159922、510500、512500）；13 个单日有效样本（与直接读 sqlite 的手算逐项一致）；5 日累计 +36.05 亿元（12-09 至 12-15）、20 日 `insufficient_history`（covered_days=13）；连续净申购 0 日（最新日 −15.54 ≤ 0）；广度 3/8=37.5%（指数层面 1/3）；托底 2 日（11-30 +192.65、12-07 +173.74 > 100）；bridged 2 条（699.97 / 1097.36）；按指数最新/5 日：沪深300 +1.39/−1.94、上证50 −1.95/−5.98、中证500 −14.98/+43.97 亿元；直接口径仍为 `partial`/全 `null`。
+  - 测试：`scripts/test_longterm.py` 增至 17 组（示例配置真实库对账新增 etf_proxy 全套断言与手算对账；新增 `test_etf_proxy_coverage_scenarios` 覆盖 core 优先/watch 回退、新纳入 ETF 缺历史→partial 不伪造、无份额指数 unavailable 不阻塞其它指数、仅未支持基金→unavailable、stale 不产数字、manual_proxy 计入、排除区间生效）。
+
+### 修复
+
+- **长期持有参考台：修复季报前十大重仓解析错列与脏缓存污染（验收 F2，t9）**（`ingest/longterm_sources.py`、`ingest/longterm_refresh.py`、`server/longterm.py`、`scripts/test_longterm.py`、`scripts/fixtures/jjcc_*.txt`）：
+  - 根因：`parse_jjcc` 把 `cells[6]` 固定当「占净值比例」，旧年度七列表格第 7 列实际是「持仓市值（万元）」，曾把 588000 缓存写成 `report_date=2025-12-31`、`top10_weight_pct=4122829.66`、单股 `792367.85`，且 `errors` 为空、摘要仍显示成功。
+  - 解析改为按 `<thead>` 表头列名映射（`股票代码`/`股票名称`/`占净值比例` 必需、`序号` 可选），兼容旧年度七列与当期九列、空白/换行/百分比/千分位；只解析标题含「股票投资明细」的块；报告期取「截止至」并与标题「YYYY年N季度」交叉校验；前 10 行取「占净值比例」并合计。
+  - 严格值域校验（`validate_fund_holdings`，解析与读取旧缓存共用）：每只 `0 < weight_pct ≤ 100` 有限数；前十大合计 `0 < sum ≤ 100+0.5` 容差；`top10_weight_pct` 与个股合计一致（误差 ≤0.1）；代码 6 位不重复；报告期有效。表头不识别/缺列、单元格不足、代码无效、权重非数字/负值/零/越界、合计越界、报告期异常 → 抛 `HoldingsParseError`（带可诊断原因）。
+  - 刷新防护：解析失败/异常值不写该代码、`errors[eastmoney_f10_jjcc]` 记录原因；有效旧缓存保留并标 `carried_from`，坏旧缓存丢弃并说明；摘要「基金重仓 x/N」只统计本次真正成功的条数（不再把失败/沿用旧缓存算成功），并给「失败 N 项」；`fetch_fund_holdings` 仅在当年页面为空时回退上一年，任一年解析失败立即抛错不静默回退。
+  - 读取侧：旧缓存值域异常不展示、不参与 `fund_top10` 重叠，列入 `overlap.stock_level.fund_top10.invalid_fund_codes / invalid_holdings` 并给 `FUND_HOLDINGS_INVALID`（warn），不透传异常数值。
+  - 真实页面 fixture 持久化：`scripts/fixtures/jjcc_588000_2025.txt`（七列 10.42/9.54/8.90…合计 54.23%）、`jjcc_588000_2026.txt`（九列 寒武纪 9.61…合计 58.92%）、`jjcc_510300_2025.txt`（22.74%）、`jjcc_510300_2026.txt`（22.51%）；新增确定性测试 `test_jjcc_holdings_parsing` / `test_holdings_cache_validation` / `test_refresh_guards`。真实刷新复测（临时目录、干净缓存）：588000 `report_date=2026-09-30`、`top10_weight_pct=58.92`、寒武纪 9.61%，`errors=[]`，摘要 8/8 全部成功；旧年度七列页在线解析亦为 54.23%（10.42/9.54/8.90）。
+- **长期持有参考台：未知基金代码状态修正（验收 F4，t9）**（`server/longterm.py`、`ingest/longterm_refresh.py`、文档/测试）：F10 缓存必须有有效基金简称才采信其类型；无简称或元数据缺失（如无效代码 `999999` 的 F10 页面返回「货币型」但无简称）按 `type="unknown"`、`status="degraded"`、`mapping_mode=null` 处理（名称回退代码、权重进未识别、不参与聚合、不伪造），给 `METADATA_MISSING`+`INDEX_UNRESOLVED`，不再标成确定类型的 `unsupported`；有有效简称的真实非指数基金（货币基金 `000198`、主动基金 `110022` 等）仍为 `unsupported`+`FUND_TYPE_UNSUPPORTED`。刷新侧 F10 无有效简称的元数据不写入 `funds` 缓存、记 `errors[eastmoney_f10_jbgk]`、摘要「基金元数据」不计成功；新增测试 `test_unknown_code_state`。
+
+### 变更
+
+- **长期持有参考台文档补齐（验收 F3，t9）**：`docs/DATA_SOURCE.md` 新增「长期持有参考台（0.3.0 新增）数据源」章节（数据链路、外部源一览与口径、F10 季报按表头解析与值域校验、来源/降级/已知限制）；`docs/ALGORITHM.md` 新增「9. 长期持有参考台指标口径」（配置解析/暴露与重叠/估值 ERP 与分位/回撤波动与组合指数代理/阶段资金面直接口径与场内 ETF 指数代理口径/纪律状态/F10 重仓解析/已知限制）；`docs/LONGTERM_SPEC.md` 升至 v1.3（§1.3 元数据可信度、§2.2 fund_top10 值域校验、§3.7 表头解析与错误上报、§4.1 `FUND_HOLDINGS_INVALID`、§4.5 降级表）；`docs/API_CONTRACT.md` §13 同步 `fund_top10.invalid_fund_codes/invalid_holdings`、`FUND_HOLDINGS_INVALID`、未知代码 `degraded` 规则与降级表；`README.md` 已知问题新增 16/17 并同步配置说明；`scripts/test_longterm.py` 增至 21 组。前端页面/入口/说明页/版本串条目由前端在 0.3.0 的「新增/变更」中补充。
+
 ## [0.2.2] - 2026-12-16
 
 ### 修复

@@ -1257,8 +1257,21 @@ def index_page():
     page = os.path.join(WEB_DIR, "index.html")
     if not os.path.exists(page):
         return JSONResponse({"message": "前端尚未构建", "api": "/api/meta"})
-    return FileResponse(page)
+    # 首页必须每次向源站校验，否则 CDN / 浏览器旧 HTML 会继续引用旧版 JS
+    return FileResponse(page, headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
 if os.path.isdir(WEB_DIR):
-    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+    class RevalidatingStaticFiles(StaticFiles):
+        """静态资源强制带条件请求回源校验（ETag / Last-Modified 可继续命中 304）。
+
+        前端没有构建哈希流水线；若不声明 Cache-Control，浏览器与 CDN 会按
+        Last-Modified 做启发式缓存，发版后普通刷新仍可能拿到旧 app.js。
+        """
+
+        async def get_response(self, path, scope):
+            response = await super().get_response(path, scope)
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            return response
+
+    app.mount("/static", RevalidatingStaticFiles(directory=WEB_DIR), name="static")

@@ -2,6 +2,12 @@
 
 格式参考 Keep a Changelog；分类固定为 新增 / 变更 / 修复 / 移除 / 安全。
 
+## [0.2.2] - 2026-12-16
+
+### 修复
+
+- 修复新版本已发布但浏览器 / CDN 仍沿用旧前端的问题：`index.html` 引用的 `styles.css`、`app.js`、`glossary.html` 与 `glossary.html` 引用的 `styles.css` 均加 `?v=0.2.2` 版本查询串（新增版本强制新 URL，旧缓存自然失效）；FastAPI 首页 `/` 返回 `Cache-Control: no-cache, must-revalidate`，`/static/*` 改用 `RevalidatingStaticFiles` 同样声明 `no-cache, must-revalidate`（保留 ETag / Last-Modified 条件请求，可 304）。发版改动 `web/` 后同步递增上述 `v` 即可，普通刷新生效，无需强刷或清 CDN。倒计时逻辑本身不变（0.2.1，已验证发布镜像 `v0.1.4` / `latest` 内已是新 `app.js`）。
+
 ## [0.2.1] - 2026-12-16
 
 ### 修复

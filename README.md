@@ -193,6 +193,7 @@ docker compose -f docker-compose.standalone.yml up -d
 - 镜像默认 `ghcr.io/sulele89757/etf-dashbord:latest`，用 `ET_IMAGE` / `ET_TAG` 可换仓库或换版本（如 `ET_TAG=v0.1.0`）。
 - 同一个文件完整带齐 app / collector / caddy 三件套，Caddyfile 内联在 `configs.caddyfile.content` 里，无需额外文件；要求 Docker Compose ≥ 2.23。
 - 数据库落在 compose 文件同级的 `./data/`；`SITE_ADDRESS`、`BASIC_AUTH_USER`、`BASIC_AUTH_PASSWORD` 等变量与 `deploy/.env.example` 同名同义。
+- 前端缓存：`web/index.html`、`web/glossary.html` 中的静态资源带 `?v=0.2.2` 版本查询串，首页与 `/static/*` 返回 `Cache-Control: no-cache, must-revalidate`（ETag 命中仍 304）。发版改过 `web/` 后请把这两处 `v` 递增并重新构建；用户普通刷新即可拿到新前端，升级部署后若仍见旧界面先确认镜像 tag 已更新。
 
 ## 已知问题与注意事项
 

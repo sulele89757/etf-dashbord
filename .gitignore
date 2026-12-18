@@ -8,6 +8,7 @@ __pycache__/
 config/watchlist.json
 # 长期持有参考台：用户运行期配置与外部数据缓存/刷新状态（均为本机运行期文件，不入库）
 config/funds.json
+config/funds.json.tmp
 data/longterm_market.json
 data/longterm_market.json.tmp
 data/longterm_market.json.lock

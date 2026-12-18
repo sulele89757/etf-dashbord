@@ -1154,6 +1154,7 @@ html[data-theme="dark"] .warn::before { color: #F5D06F; }
   .chart-lg { height: 232px; }
   .chart-md { height: 208px; }
   figcaption { flex-direction: column; gap: 1px; }
+  figcaption em { white-space: normal; overflow-wrap: anywhere; }
   .matrix-table th:first-child, .matrix-table td:first-child { min-width: 84px; }
   .statline { gap: 10px 16px; }
   .review-head { flex-direction: column; gap: 12px; }
@@ -1174,6 +1175,29 @@ html[data-theme="dark"] .warn::before { color: #F5D06F; }
   .review-metric { padding: 0 10px; }
   .review-metric-v { font-size: 16px; }
   .review-hl-list li { grid-template-columns: 18px 84px 64px 118px auto; gap: 8px; font-size: 11px; }
+}
+
+@media (max-width: 600px) {
+  .review-ratio { flex-wrap: wrap; row-gap: 0; }
+  .review-ratio-s { white-space: normal; }
+  .review-metric-v { white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+  .review-metric-s { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.4; }
+  .review-hl-list { gap: 7px; }
+  .review-hl-list li {
+    grid-template-columns: 18px minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "idx name mult tag"
+      ". net net net";
+    column-gap: 8px;
+    row-gap: 2px;
+    align-items: center;
+    font-size: 11.5px;
+  }
+  .review-hl-list li::before { grid-area: idx; align-self: start; padding-top: 1px; }
+  .review-hl-name { grid-area: name; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .review-hl-mult { grid-area: mult; justify-self: start; white-space: nowrap; }
+  .review-hl-net { grid-area: net; min-width: 0; white-space: normal; overflow: visible; text-overflow: clip; }
+  .review-hl-tag { grid-area: tag; justify-self: end; align-self: center; }
 }
 
 @media (max-width: 420px) {

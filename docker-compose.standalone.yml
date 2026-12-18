@@ -1,8 +1,13 @@
 # 独立单文件版 docker-compose —— 只拉 GHCR 已发布镜像，不需要源码、不需要 build。
 #
 # 用法（把这个文件单独拷到服务器任意目录即可）：
+#   在同一目录创建私有 .env，为 BASIC_AUTH_PASSWORD、LONGTERM_WRITE_PASSWORD、LONGTERM_PROXY_TOKEN
+#   各生成一次不同的强随机值；再设 LONGTERM_WRITE_POLICY=trusted_proxy 及实际 LONGTERM_TRUSTED_PROXY_IPS。
+#   可选地址为 172.18.0.1 / 172.18.0.0/16（Docker 默认网络，已有占用时先规划）。
+#   用空占位部署时应用默认 off（只读）；Caddy 缺 LONGTERM_PROXY_TOKEN 会拒绝启动。
+#   脚本示例：python -c "import secrets; print(secrets.token_urlsafe(32))"（不要用弱默认口令）
 #   docker compose -f docker-compose.standalone.yml up -d
-#   打开 http://<主机>:8080
+#   打开 http://<主机>:18880（宿主机 18880 映射到容器 caddy 的 8080）
 #
 # 私有包需先登录一次（公开包可跳过）：
 #   echo <GitHub PAT，带 read:packages> | docker login ghcr.io -u <GitHub 用户名> --password-stdin
@@ -10,7 +15,7 @@
 # 可选配置（写在同目录 .env，或直接作为环境变量传入）：
 #   ET_IMAGE=ghcr.io/sulele89757/etf-dashbord   ET_TAG=latest
 #   SITE_ADDRESS=:8080（纯 HTTP）或 dashboard.example.com（域名，自动 HTTPS，需放开 80/443）
-#   BASIC_AUTH_USER=viewer   BASIC_AUTH_PASSWORD=etf-dashboard
+#   BASIC_AUTH_USER=viewer   BASIC_AUTH_PASSWORD=<必须显式设置，至少 8 位；缺失时 caddy 拒绝启动>
 #   TZ=Asia/Shanghai
 #
 # 要求：Docker Compose ≥ 2.23（用到了 configs.content 内联 Caddyfile）。
@@ -25,10 +30,15 @@ services:
     restart: unless-stopped
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      LONGTERM_WRITE_POLICY: ${LONGTERM_WRITE_POLICY:-off}
+      LONGTERM_WRITE_PASSWORD: ${LONGTERM_WRITE_PASSWORD:-}
+      LONGTERM_TRUSTED_PROXY_IPS: ${LONGTERM_TRUSTED_PROXY_IPS:-}
+      LONGTERM_PROXY_TOKEN: ${LONGTERM_PROXY_TOKEN:-}
     volumes:
       # 数据库落当前目录的 data/，容器重建不丢，备份直接拷这个文件即可
       - ./data:/app/data
-      # 自选名单由面板「自选管理」写入，首次启动会自动从默认名单生成
+      # 自选和长期台配置可写（目录 RW，不是 :ro）；单个写者。
+      # 长期台示例配置 funds.example.json 由 entrypoint 首次补齐到空目录（不自动创建 funds.json）
       - ./config:/app/config
     expose:
       - "8770"
@@ -81,7 +91,12 @@ services:
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-:8080}
       BASIC_AUTH_USER: ${BASIC_AUTH_USER:-viewer}
-      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-etf-dashboard}
+      # 不提供默认口令：缺失时传入空串，由下面的启动命令拒绝启动并给出指引
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-}
+      LONGTERM_PROXY_TOKEN: ${LONGTERM_PROXY_TOKEN:-}
+    networks:
+      internal:
+        ipv4_address: ${ETF_TRUSTED_PROXY_IP:-172.18.0.1}
     volumes:
       - caddy_data:/data
       - caddy_config:/config
@@ -90,15 +105,35 @@ services:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
     entrypoint: ["/bin/sh", "-c"]
-    # 启动时把明文口令现算成哈希，免去手工生成哈希这一步
+    # 启动前先校验口令（缺失/过短/旧公开默认口令一律拒绝启动），再把明文现算成哈希；
+    # 不回显口令原文，也不把口令写入镜像或日志
     command:
       - |
+        if [ -z "$${BASIC_AUTH_PASSWORD:-}" ]; then
+          echo "[caddy] 错误：未设置 BASIC_AUTH_PASSWORD，已拒绝启动。请在 docker-compose.standalone.yml 同目录的 .env（或环境变量）设置至少 8 位的强随机口令，然后重新 docker compose -f docker-compose.standalone.yml up -d。" >&2
+          exit 1
+        fi
+        if [ "$$BASIC_AUTH_PASSWORD" = "etf-dashboard" ] || [ "$${#BASIC_AUTH_PASSWORD}" -lt 8 ]; then
+          echo "[caddy] 错误：BASIC_AUTH_PASSWORD 仍是已公开的旧默认口令或少于 8 位，已拒绝启动。请在同目录 .env 改为随机强口令后重新 docker compose -f docker-compose.standalone.yml up -d（迁移说明见 README）。" >&2
+          exit 1
+        fi
+        if [ -z "$${LONGTERM_PROXY_TOKEN:-}" ]; then
+          echo "[caddy] 错误：未设置 LONGTERM_PROXY_TOKEN，已拒绝启动。请在 .env 配置与 app 相同的随机值；写口令另行配置。" >&2
+          exit 1
+        fi
         export BASIC_AUTH_HASH="$$(caddy hash-password --plaintext "$$BASIC_AUTH_PASSWORD")"
         exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
 
 volumes:
   caddy_data:
   caddy_config:
+
+networks:
+  internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${ETF_TRUSTED_PROXY_SUBNET:-172.18.0.0/16}
 
 configs:
   caddyfile:
@@ -111,14 +146,28 @@ configs:
           {$$BASIC_AUTH_USER} {$$BASIC_AUTH_HASH}
         }
 
-        reverse_proxy app:8770 {
-          flush_interval -1
-        }
-
         header {
           X-Content-Type-Options "nosniff"
           Referrer-Policy "no-referrer"
           -Server
+        }
+
+        @longterm expression `{path}.startsWith('/api/longterm')`
+
+        handle @longterm {
+          reverse_proxy app:8770 {
+            flush_interval -1
+            header_up X-Longterm-Proxy-Token "{$LONGTERM_PROXY_TOKEN}"
+          }
+        }
+
+        handle {
+          reverse_proxy app:8770 {
+            flush_interval -1
+            header_up -X-Longterm-Write-Password
+            header_up -X-Longterm-Write-Session
+            header_up -X-Longterm-Proxy-Token
+          }
         }
 
         log {

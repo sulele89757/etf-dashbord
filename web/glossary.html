@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>面板说明 · 状态与名词解释 · 国家队 ETF 资金监测看板</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1014'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23F5D06F'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/styles.css?v=0.3.0">
+<link rel="stylesheet" href="/static/styles.css?v=0.3.3">
 <style>
   html { scroll-behavior: smooth; scroll-padding-top: 120px; }
   body { min-height: 100%; }
@@ -778,13 +778,15 @@
         <p class="sec-kicker">Long-term holdings reference</p>
       </div>
     </header>
-    <p class="sec-lead">独立页面「长期持有」按 <code class="doc-code">config/funds.json</code> 只读展示持仓穿透、估值与回撤位置、阶段资金面，以及你自己设定的纪律规则状态。它只做公开数据事实监测与用户自设规则提示，不构成投资建议，不做自动交易，也不输出带操作指令或预测性质的措辞。</p>
+    <p class="sec-lead">独立页面「长期持有」按 <code class="doc-code">config/funds.json</code> 展示持仓穿透、估值与回撤位置、阶段资金面，以及你自己设定的纪律规则状态；可在页面「编辑持仓」中直接增删基金、修改权重并保存并按当前配置修订号保存；保存后另点「刷新长期数据」，无需手动改 JSON。它只做公开数据事实监测与用户自设规则提示，不构成投资建议，不做自动交易，也不输出带操作指令或预测性质的措辞。</p>
 
     <div class="legend-bar">
       <span><b>入口</b>：主看板顶栏「长期持有」；页面顶部可返回「盘中看板」或打开本说明。</span>
       <span><b>刷新</b>：页面只在打开或点击「刷新长期数据」时更新，不在盘中自动轮询外网。</span>
+      <span><b>编辑持仓</b>：顶部「编辑持仓」抽屉分别显示配置意图（自动跟踪、手动跟踪或参考指数、未指定）与后台当前展示。查询只预选、不写指数，只改权重不会固化自动代码。「恢复自动跟踪」或「取消参考指数」须确认，保存时删除该条显式键；主动基金未指定参考指数通常不参与指数聚合。保存带配置修订号，409 保留草稿，重新读取需确认；存储限制可导出或合并后重试，不自动触发刷新。policy 规则字段由配置保留。</span>
       <span><b>权重</b>：来自 <span class="doc-code">config/funds.json</span>，未填 weight 时按等权展示；是相对仓位，不是金额或市值。</span>
       <span><b>场外基金</b>：场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强都只需填 6 位代码；主动基金可按配置的参考指数代理，并显著标注。</span>
+      <span><b>判断支持</b>：估值档位、集中度结论与复核规则提示只按固定规则和用户自设阈值计算，是事实归纳与规则触发结果，不构成投资建议。</span>
     </div>
 
     <div class="formula-grid two">
@@ -796,7 +798,7 @@
       <div class="formula">
         <div class="formula-k">指数暴露与集中度</div>
         <div class="formula-v">E_k = 100 × Σ a_i（跟踪指数 k）；HHI = Σ p_k²；N_eff = 1 / HHI</div>
-        <p class="formula-s">p_k 为指数 k 在已解析暴露中的占比。同指数重复暴露 = 有 2 只及以上基金跟踪的指数暴露合计。已解析权重不足 100% 时集中度标为 partial，同时展示未识别权重，不把部分覆盖当作完整组合。</p>
+        <p class="formula-s">指数 HHI 的 p_k 为在已解析指数之间归一的权重，r 为已解析权重占比，覆盖 = 100r%。基金层 HHI 另按全部配置基金的相对权重平方和计算（含未解析/不纳入项，覆盖 100%）；两者不可复用分母，未解析权重不计入指数 HHI。同指数重复暴露 = 有 2 只及以上基金跟踪的指数暴露合计。已解析权重不足 100% 时集中度标为 partial，同时展示未识别权重，不把部分覆盖当作完整组合。</p>
       </div>
       <div class="formula">
         <div class="formula-k">估值与赔率</div>
@@ -824,20 +826,20 @@
           <tr><td>MA200 偏离 / 波动率</td><td>200 日均线偏离为正表示收盘高于近 200 日均线；样本不足 200 日不计算。波动率为 20 / 60 / 250 日已实现波动率年化值，样本不足对应窗口时为空。</td></tr>
           <tr><td>组合指数代理</td><td>用配置的相对权重（按指数合并归一化）与跟踪指数收盘价构造的合成指数，基期 1000 点、恒定权重每日再平衡。它用价格指数收益代理基金净值，不含管理费、托管费、交易成本、分红、跟踪误差与折溢价，也不是用户真实账户的长期持有路径；页面同时给出权重构成、假设与「非真实账户收益」提示。未接入个人成本价与持仓市值，不计算个人账户持有收益回撤。</td></tr>
           <tr><td>阶段资金面（周度参考）</td><td>直接口径（configured_funds）：范围仅限配置基金自身，净申赎估算 =（本日份额 − 上一快照份额）× 本日收盘价，正数为净申购估算、负数为净赎回估算；收盘价仅用于近似净值，折溢价与费用未计。场外基金通常无本地日度份额与收盘价序列，会列入 coverage.missing，使直接口径合计不完整、累计样本不足；页面如实显示覆盖缺口与「样本不足 / 暂无有效单日」，不以 0 代替。这是估算值，不是基金公司公布的申赎数据。</td></tr>
-          <tr><td>场内 ETF 指数代理口径（flows.etf_proxy）</td><td>当场外基金为主、直接口径合计不完整时，作为阶段资金面的主要可用展示；与直接口径并列、独立，不合并、不互相覆盖。按持有基金跟踪的指数（含 manual_proxy），从监测池选跟踪该指数的场内 ETF：优先核心池（core）全部，没有核心池标的时用观察池（watch_only）全部，跨指数去重、每只 ETF 只计一次；用代理 ETF 的真实份额变化 × 当日收盘估算净申赎。页面原样显著展示 label、notice 与 basis：场内 ETF 份额代理，仅反映所跟踪指数的场内 ETF 份额变化，不代表场外基金真实申赎，也不是账户收益或交易确认。指数覆盖表列出跟踪指数、暴露权重、代理 ETF、covered/total、缺失或历史不足与状态；合计只对全部代理 ETF 完整且份额可信的单日给数值，覆盖不全时累计 / 连续 / 广度 / 托底如实为空，按指数表只让覆盖完整的指数独立给数值。status=unavailable 时显示原因，不显示 0，不报错。</td></tr>
+          <tr><td>场内 ETF 指数代理口径（flows.etf_proxy）</td><td>主次以可信配置基金的市场角色决定而非金额或是否完整：场外代理为主要可读参考，混合时代理供场外、直接供场内分别列示，纯场内直接为主，未确认类型仅作独立参考。与直接口径并列、独立，不合并、不互相覆盖。按持有基金跟踪的指数（含 manual_proxy），从监测池选跟踪该指数的场内 ETF：优先核心池（core）全部，没有核心池标的时用观察池（watch_only）全部，跨指数去重、每只 ETF 只计一次；用代理 ETF 的真实份额变化 × 当日收盘估算净申赎。页面原样显著展示 label、notice 与 basis：场内 ETF 份额代理，仅反映所跟踪指数的场内 ETF 份额变化，不代表场外基金真实申赎，也不是账户收益或交易确认。指数覆盖表列出跟踪指数、暴露权重、代理 ETF、covered/total、缺失或历史不足与状态；合计只对全部代理 ETF 完整且份额可信的单日给数值，覆盖不全时累计 / 连续 / 广度 / 托底如实为空，按指数表只让覆盖完整的指数独立给数值。status=unavailable 时显示原因，不显示 0，不报错。</td></tr>
           <tr><td>5 / 20 日累计净申赎</td><td>只累加严格的相邻单日（span_days = 1）且覆盖齐全、份额可信的完整估算；最近 N 个交易日每一天都有效才显示数值，否则显示「样本不足 · n/N 日」或「份额源未日更」。当前份额样本很短，20 日累计通常不足，不用已有天数合计代替。</td></tr>
-          <tr><td>连续净申购 / 广度</td><td>连续净申购从最新完整单日向前逐日检查，估算为正则计数 +1，遇到非正、缺口或无效日即停；净申购广度 = 最新完整单日份额增加的基金只数 ÷ 有效覆盖只数。</td></tr>
-          <tr><td>托底日（观察标签）</td><td>沿用主看板叫法：配置基金某个完整单日有效净申赎估算额超过阈值（<span class="doc-code">quant/config.json:topup_threshold</span>，当前 100 亿元）即记为一个观察标签，不是对任何机构行为、托底资金或未来走势的确认；统计范围与主看板不同，同一天结果可能不同。</td></tr>
+          <tr><td>连续净申购 / 广度</td><td>总快照数（唯一快照日）与有效完整单日并不相等；后者须 span_days=1、覆盖完整且份额可信。连续净申购从最新完整单日向前逐日检查，估算为正则计数 +1，遇到非正、缺口或无效日即停；净申购广度 = 最新完整单日份额增加的基金只数 ÷ 有效覆盖只数。</td></tr>
+          <tr><td>托底日（观察标签）</td><td>沿用主看板叫法：直接或代理合计完整单日分别判断，超过有效净申赎估算额超过阈值（<span class="doc-code">quant/config.json:topup_threshold</span>，当前 100 亿元）即记为一个观察标签，不是对任何机构行为、托底资金或未来走势的确认；统计范围与主看板不同，同一天结果可能不同。</td></tr>
           <tr><td>跨期差额（bridged）</td><td>相邻两次份额快照相隔多个交易日（快照缺口）产生的累计差额，单独灰显列示；不是单日流量，不计入日柱、累计、连续天数、广度与托底日判定，也不会被当作 0。</td></tr>
           <tr><td>份额源未日更</td><td>同一市场（沪 / 深）≥ 70% 的可比标的份额在两日间未变化，判为份额行情未按日更新；对应单日估算、广度、连续天数与累计不显示数字。缺失日期不画 0 值柱。</td></tr>
           <tr><td>风格相对强弱</td><td>价格口径，不是资金流：组收益为组内可得指数 5 / 20 / 60 个交易日区间收益的等权平均，相对强弱 = 组收益 − 上证综指同窗口收益（pp），按 20 日相对强弱给出 1 为最强的排名；窗口以数据截止日为终点，不按周五重采样。</td></tr>
-          <tr><td>数据摘要</td><td>按当前接口数据确定性拼装的文本，只复述配置、暴露、估值、回撤、资金面与自设规则状态，不含操作提示，可一键复制。</td></tr>
+          <tr><td>数据摘要</td><td>按当前接口数据确定性拼装的文本，按接口字段复述配置、HHI 两套口径、回撤、各口径主次、总快照数与有效单日、累计覆盖缺口、阈值来源和沿用旧缓存，不含操作提示，可一键复制。</td></tr>
         </tbody>
       </table>
     </div>
 
     <h3>纪律提醒：只陈述事实与用户自设规则</h3>
-    <p class="sec-lead">纪律与再平衡项只在你自己填写 <span class="doc-code">config/funds.json</span> 的 <span class="doc-code">policy</span> 后出现。页面不会填入默认阈值，也不输出任何操作指令。</p>
+    <p class="sec-lead">直接纪律项只在配置中填写对应目标或阈值后判定；默认判断阈值仅在判断支持模块生效并标「默认」，不可视作自设规则；原字段不补默认、不判为触发。</p>
     <div class="formula-grid two">
       <div class="formula">
         <div class="formula-k">再平衡偏离（按指数）</div>
@@ -868,6 +870,59 @@
         </tbody>
       </table>
     </div>
+
+    <h3>判断支持：估值档位、集中度结论与复核规则提示</h3>
+    <p class="sec-lead">「06 判断支持」区块按固定规则把公开数据整理成档位与规则触发结论，阈值可由你在 <span class="doc-code">config/funds.json</span> 的 <span class="doc-code">policy</span> 中覆盖。它只做事实归纳与规则条件复核，不预测收益，也不输出交易指令；所有状态名为固定枚举，方法说明默认展开并按实际字段显示，方法未返回不冒充默认名称，缺失指标不按 0 或 50 代入。不构成投资建议。</p>
+    <div class="formula-grid two">
+      <div class="formula">
+        <div class="formula-k">估值档位（judgment.valuation）</div>
+        <div class="formula-v">单指标：分位 ≤ low_pct 为偏低；分位 ≥ high_pct 为偏高；其余为中性；综合得分 = Σ（偏低 −1 / 中性 0 / 偏高 +1）</div>
+        <p class="formula-s">对每个已纳入聚合的持有指数，用现有 PE、PB 分位分别定档。只对可得指标计分：得分 ≤ −1 为偏低、0 为中性、≥ +1 为偏高；PE 与 PB 都不可得时综合档位为「数据不足」，score 为 null。当前值或对应历史分位缺失的单指标显示「数据不足（当前值缺失 / 历史分位缺失）」，不按 0、50 或任何默认值代入；basis 与 missing 互斥且并集恒为 PE、PB。边界含等号：分位等于 low_pct 记偏低，等于 high_pct 记偏高。每张卡展示单指标档位、分位、来源、窗口与截至日，以及该指数所用阈值与来源；PE 与 PB 方向分歧时综合档位为中性并在文案注明。</p>
+      </div>
+      <div class="formula">
+        <div class="formula-k">集中度结论（judgment.concentration）</div>
+        <div class="formula-v">单指数重复暴露 ≥ 阈值，或 Top1 ≥ 阈值，或 Top3 ≥ 阈值 → 偏高；否则正常；已解析权重 = 0 → 未评估</div>
+        <p class="formula-s">在已解析指数暴露上判断，比较值取两位小数结果，含等号。重复条件按单个 fund_count ≥ 2 的指数分别判断（不用同指数重复暴露合计值代替）；触发原因按重复指数、Top1、Top3 的顺序列出实际值、阈值与来源，并给出 Top1 / Top3 / 同指数重复暴露合计 / 单指数重复暴露最大 / HHI / 有效指数数 / 覆盖。已解析权重为 0 时结论为「未评估」，metrics 数值为空、不触发阈值。coverage_pct &lt; 100 时仍按已解析部分判定，但 partial_coverage=true，并提示「仅基于已解析指数暴露（覆盖 X%），未解析权重不计入分子与分母，结论不代表整体组合」，同时顶层追加 JUDGMENT_COVERAGE_PARTIAL 警告。</p>
+      </div>
+    </div>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>阈值字段（policy / judgment.thresholds）</th><th>含义</th><th>缺省值</th><th>合法范围与来源</th></tr></thead>
+        <tbody>
+          <tr><td>valuation_low_pct</td><td>PE / PB 分位「偏低」上界（含等号）</td><td>30.0</td><td>有限数、非布尔，0–100；与 high 补默认值后须 low &lt; high，否则配置校验失败（HTTP 422）</td></tr>
+          <tr><td>valuation_high_pct</td><td>PE / PB 分位「偏高」下界（含等号）</td><td>70.0</td><td>同上；只填 low 为 80 时与默认 high=70 冲突 → 422</td></tr>
+          <tr><td>duplicate_exposure_review_pct</td><td>单一指数重复暴露复核阈值（单指数暴露 ≥ 阈值即触发）</td><td>50.0</td><td>有限数、非布尔，(0, 100]</td></tr>
+          <tr><td>top1_review_pct</td><td>Top1 指数暴露复核阈值</td><td>50.0</td><td>有限数、非布尔，(0, 100]</td></tr>
+          <tr><td>top3_review_pct</td><td>Top3 指数暴露复核阈值</td><td>80.0</td><td>有限数、非布尔，(0, 100]</td></tr>
+          <tr><td>来源标注</td><td>judgment.thresholds 与各区块 thresholds 中的 value / source</td><td>默认</td><td>字段缺省或显式 null 时按默认生效，source=default；显式提供非 null 合法值（即使等于默认）时 source=policy，文案标注「自设（policy.字段名）」。config.policy 原样回显用户输入（未设置为 null）；生效值与来源只在 judgment.thresholds。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>复核规则（rebalance_review）</th><th>条件（目标与 deviation_pp 存在、估值与集中度可得）</th></tr></thead>
+        <tbody>
+          <tr><td>R1：overweight_and_high_valuation</td><td>偏离 D ≥ +偏离容忍度，且综合估值档位为「偏高」→ 触发降低敞口复核</td></tr>
+          <tr><td>R2：overweight_and_elevated_concentration</td><td>偏离 D ≥ +偏离容忍度，且集中度结论为「偏高」→ 触发降低敞口复核</td></tr>
+          <tr><td>R3：underweight_low_valuation_normal_concentration</td><td>偏离 D ≤ −偏离容忍度，且综合估值档位为「偏低」，且集中度结论为「正常」→ 触发增加敞口复核</td></tr>
+          <tr><td>未命中</td><td>输入齐全但未命中 R1 / R2 / R3 → 无规则触发；同时命中 R1 与 R2 时两者都列出，状态为触发降低敞口复核</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="tbl">
+      <table class="doc-table">
+        <thead><tr><th>判断状态</th><th>页面含义</th></tr></thead>
+        <tbody>
+          <tr><td><span class="doc-chip no-dot">偏低 / 中性 / 偏高 / 数据不足</span></td><td>估值档位 tier 的四种结果；数据不足表示 PE、PB 均无法定档，或单指标缺当前值 / 历史分位，不是中性。</td></tr>
+          <tr><td><span class="doc-chip chip-amber no-dot">偏高（集中度）/ 正常 / 未评估</span></td><td>集中度结论 elevated / normal / unevaluated：偏高为至少命中一个复核阈值（含等于）；未评估为没有已解析指数暴露，不触发阈值。判断使用独立浅蓝/紫信息提示色、中性灰和虚线不足态并保留文字，不借用涨跌配色；HHI 只标指数口径。</td></tr>
+          <tr><td><span class="doc-chip chip-amber no-dot">触发增加敞口复核 / 触发降低敞口复核</span></td><td>仅表示按你自设的目标、偏离容忍度与固定规则，该指数的复核条件成立；各指数条目相互独立，不汇总为单一组合方向，同一组合可能同时出现两类条目。不是交易指令，也不构成投资建议。</td></tr>
+          <tr><td><span class="doc-chip no-dot">无规则触发 / 未配置目标 / 数据不足</span></td><td>输入齐全但未命中任何规则；或未配置该指数目标（优先判定，不做方向性复核）；或缺少偏离容忍度、估值档位、集中度结论中的一项或多项（missing 按 deviation_pp、valuation、concentration 顺序列出全部缺失项，不显示方向性提示）。</td></tr>
+          <tr><td><span class="doc-chip chip-amber no-dot">部分覆盖（JUDGMENT_COVERAGE_PARTIAL）</span></td><td>集中度结论仅基于已解析指数暴露，coverage_pct &lt; 100，未解析权重不计入分子与分母，结论不代表整体组合；页面显著提示，不能当完整组合。</td></tr>
+          <tr><td><span class="doc-chip no-dot">沿用旧缓存（CACHE_CARRIED）</span></td><td>按本次实际使用旧值证据判定，仅在用旧读数列示原始时间与用途，不代表上次刷新成功；配置失配、过期、缺失可并存且不是沿用。键固定为 partition[key] 的二字段显示，整块只写分区名（key=-），如 csindex.valuation、csindex.pe_history[000300]、funds[510300]，不可反解显示文本。部分失败状态为 ok=false、partial=true、cache_written=true。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout"><span><b>判断支持合规口径：</b>估值档位、集中度结论与复核规则提示只由公开数据与用户自设阈值按固定规则计算，是事实归纳与规则触发结果，不构成投资建议；不预测收益，也不输出交易指令。状态名固定为「偏低 / 中性 / 偏高 / 数据不足」「正常 / 偏高 / 未评估」「触发增加敞口复核 / 触发降低敞口复核 / 无规则触发 / 未配置目标 / 数据不足」，不改写为方向性操作措辞。</span></div>
 
     <div class="callout"><span><b>合规口径：</b>长期持有参考台只做公开数据事实监测与用户自设规则提示，不构成投资建议，不代表任何机构持仓或交易确认；不使用带操作指令或预测性质的措辞，也不提供自动交易。指数与份额数据为代理或估算口径，非真实账户收益。</span></div>
   </section>
@@ -921,21 +976,11 @@
 
 <a class="to-top" id="toTop" href="#top" aria-label="回到顶部">↑</a>
 
+<script src="/static/theme.js?v=0.3.3"></script>
 <script>
 (function () {
   document.documentElement.classList.add('js');
-  var mode = 'auto';
-  try {
-    var stored = window.localStorage.getItem('ntd-theme');
-    if (stored === 'light' || stored === 'dark' || stored === 'auto') mode = stored;
-  } catch (e) {}
-  var mq = window.matchMedia('(prefers-color-scheme: dark)');
-  function apply() {
-    var resolved = mode === 'auto' ? (mq.matches ? 'dark' : 'light') : mode;
-    document.documentElement.dataset.theme = resolved;
-  }
-  apply();
-  if (mq.addEventListener) mq.addEventListener('change', apply);
+  NTDTheme.create({});
 
   var sections = Array.prototype.slice.call(document.querySelectorAll('.doc-section'));
   var links = Array.prototype.slice.call(document.querySelectorAll('.doc-nav a'));

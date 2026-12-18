@@ -4,10 +4,12 @@
 - CLI：python -m ingest.longterm_refresh
 - 服务端：POST /api/longterm/refresh 在后台线程调用 run_refresh()（先持有文件锁）
 
-行为约定（详见 docs/LONGTERM_SPEC.md §3.11、§4.3、§4.4）：
-- 读取并校验 config/funds.json，只抓取配置涉及的基金代码与跟踪指数；
+行为约定（详见 docs/LONGTERM_SPEC.md §3.11、§4.3、§4.4 与 docs/REVIEW_FIX_SPEC.md §4）：
+- 读取并校验 config/funds.json，只抓取配置涉及的基金代码与已纳入映射（mapping_mode 非 null）的指数；
 - 并发 ≤4；单源/单键失败只影响该键：沿用旧缓存中同一分区/同一键的最近成功值并标 carried_from，
-  旧缓存也没有则该键缺失（读取侧返回 null），绝不写入猜测值；
+  旧缓存也没有则该键缺失（读取侧返回 null），绝不写入猜测值；失败逐项写入 errors（source/target/category/message/carried），
+  合法未覆盖（如中证 PE history data=[]、top10 weightList=null、蛋卷历史数组=[]）写入 not_covered，不计失败；
+- 摘要的成功计数只统计本次真正成功的条目，沿用旧缓存/失败/合法未覆盖都不计成功；存在任一失败项时 ok=false、partial=true；
 - 结果原子写入 data/longterm_market.json（先写 .tmp 再 os.replace）；绝不写 data/dashboard.db；
 - 刷新状态写 data/longterm_refresh_status.json；文件锁 data/longterm_market.json.lock 避免并发刷新。
 """
@@ -134,7 +136,7 @@ def _load_old_cache() -> dict | None:
 
 
 def _local_basic_and_map() -> tuple[dict, dict]:
-    """只读本地库取 etf_basic（名称/指数名）与 meta.index_map，供 F10 失败时回退解析。"""
+    """只读本地库取 etf_basic（名称/指数名）与 meta.index_map，供展示回退与指数解析。"""
     try:
         conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     except sqlite3.Error:
@@ -156,11 +158,64 @@ def _local_basic_and_map() -> tuple[dict, dict]:
             pass
 
 
+# ---------------------------------------------------------------------------
+# 旧缓存沿用/组装辅助
+# ---------------------------------------------------------------------------
+
+def _fresh_copy(value: dict) -> dict:
+    """本次新鲜成功的数据复制一份并确保不残留旧 carried_from 标记（REVIEW_FIX_SPEC §4.1.5）。"""
+    out = dict(value)
+    out.pop("carried_from", None)
+    return out
+
+
+# 各源旧值的「原始时间」字段（REVIEW_FIX_SPEC §4.3）：沿用既有 carried_from 优先，保留最初成功时间
+_OLD_TIME_KEY = {
+    "funds": "fetched_at",
+    "csindex.valuation": "as_of",
+    "pe_history": "as_of",
+    "top10": "as_of",
+    "danjuan.current": "as_of",
+    "danjuan.pe_history": "as_of",
+    "danjuan.pb_history": "as_of",
+    "fund_holdings": "report_date",
+    "treasury": "as_of",
+}
+
+
+def _orig_time(old_obj: dict, kind: str) -> str | None:
+    """旧对象的最初成功时间：old.carried_from 优先，否则取该源原始时间字段。"""
+    if old_obj.get("carried_from"):
+        return old_obj.get("carried_from")
+    t = old_obj.get(_OLD_TIME_KEY[kind])
+    if t:
+        return t
+    # 点位型对象缺 as_of 时回退最后一点的日期，避免沿用标记丢失原始时间
+    pts = old_obj.get("points")
+    if isinstance(pts, list) and pts and isinstance(pts[-1], (list, tuple)) and pts[-1]:
+        d = pts[-1][0]
+        if isinstance(d, str):
+            return d
+    return None
+
+
+def _valid_points(obj, key: str = "points") -> bool:
+    """逐键点位对象是否有效（dict 且 key 为非空数组）；坏旧缓存不得沿用。"""
+    return isinstance(obj, dict) and isinstance(obj.get(key), list) and len(obj[key]) > 0
+
+
+def _exc_category(exc) -> str:
+    """取异常的 errors 分类；未知异常归 invalid_structure（不伪装成成功/未覆盖）。"""
+    cat = getattr(exc, "category", None)
+    return cat if isinstance(cat, str) and cat else "invalid_structure"
+
+
 def run_refresh(lock_fd=None, log=None) -> dict:
-    """执行一次刷新并返回状态字典（running/started_at/finished_at/ok/message/cache_mtime）。
+    """执行一次刷新并返回状态字典（running/started_at/finished_at/ok/partial/cache_written/errors_count/message/cache_mtime）。
 
     lock_fd：调用方已持有的文件锁描述符（服务端后台线程用）；为 None 时自行加锁。
-    任何异常都转为 ok=False 的状态返回，旧缓存保持不变。
+    语义（REVIEW_FIX_SPEC §4.4）：ok 仅表示「无失败项」；部分失败已原子写缓存时 ok=False、partial=True、
+    cache_written=True、errors_count=len(errors)；致命失败 ok=False、partial=False、cache_written=False，旧缓存保持不变。
     """
     log = log or (lambda *args: None)
     if lock_fd is None:
@@ -168,20 +223,30 @@ def run_refresh(lock_fd=None, log=None) -> dict:
         if lock_fd is None:
             return {
                 "running": False, "started_at": None, "finished_at": _now_iso(), "ok": False,
+                "partial": False, "cache_written": False, "errors_count": 0,
                 "message": "已有刷新任务在运行", "cache_mtime": cache_mtime_iso(), "busy": True,
             }
     started_at = _now_iso()
     status = {
         "running": True, "started_at": started_at, "finished_at": None, "ok": None,
+        "partial": False, "cache_written": False, "errors_count": 0,
         "message": "正在刷新长期持有数据（基金元数据 / 估值 / 成分 / 持仓）…",
         "cache_mtime": cache_mtime_iso(),
     }
     _write_status(status)
     try:
         body = _refresh_body(log)
-        status.update(running=False, finished_at=_now_iso(), ok=True, message=body["message"])
+        errs = body.get("errors") or []
+        # 部分失败：缓存已原子写入（失败键沿用旧值或标注缺口），但绝不能当成功
+        status.update(
+            running=False, finished_at=_now_iso(), ok=(len(errs) == 0), partial=bool(errs),
+            cache_written=True, errors_count=len(errs), message=body["message"],
+        )
     except Exception as exc:  # noqa: BLE001 - 任何失败都只影响缓存更新，不抛给调用方
-        status.update(running=False, finished_at=_now_iso(), ok=False, message=f"刷新失败：{exc}（旧缓存保留）")
+        status.update(
+            running=False, finished_at=_now_iso(), ok=False, partial=False, cache_written=False,
+            errors_count=0, message=f"刷新失败：{exc}（旧缓存保留）",
+        )
     status["cache_mtime"] = cache_mtime_iso()
     _write_status(status)
     release_file_lock(lock_fd)
@@ -199,19 +264,33 @@ def _refresh_body(log) -> dict:
         raise RuntimeError("未配置基金（config/funds.json 不存在或 funds 为空），未写入缓存")
     cfg = state["config"]
     codes = [f["code"] for f in cfg["funds"]]
-    old = _load_old_cache()
+    old = _load_old_cache() or {}
+    old_funds = old.get("funds") if isinstance(old.get("funds"), dict) else {}
+    old_holdings = old.get("fund_holdings") if isinstance(old.get("fund_holdings"), dict) else {}
     errors: list[dict] = []
+    not_covered: list[dict] = []
 
-    def err(source: str, target: str, message: str) -> None:
-        errors.append({"source": source, "target": target, "message": message})
+    def add_error(source: str, target: str, category: str, message: str, carried: bool = False) -> None:
+        """记录一条失败（REVIEW_FIX_SPEC §4.3：source/target/category/message/carried）。"""
+        errors.append({
+            "source": source, "target": target, "category": category, "message": message,
+            "carried": bool(carried),
+        })
+
+    def add_not_covered(source: str, target: str, reason: str) -> None:
+        """记录合法未覆盖：不进 errors、不影响 ok、不沿用旧键。"""
+        not_covered.append({"source": source, "target": target, "reason": reason})
+
+    def exc_failure(exc) -> tuple[str, str]:
+        """把异常转为 (category, message)。"""
+        return _exc_category(exc), str(exc)
 
     local_basic, index_map = _local_basic_and_map()
-    old_funds = (old or {}).get("funds") or {}
     now = _now_iso()
 
-    # ---- 1) 基金元数据：F10 基本概况（逐只隔离失败）----
+    # ---- 1) 基金元数据：F10 基本概况（逐只隔离失败；只有有效简称+非空类型才采信）----
     basic_results: dict[str, dict | None] = {}
-    basic_errors: dict[str, str] = {}
+    basic_failures: dict[str, tuple[str, str]] = {}
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futs = {pool.submit(src.fetch_fund_basic, code): code for code in codes}
         for fut in as_completed(futs):
@@ -220,63 +299,90 @@ def _refresh_body(log) -> dict:
                 basic_results[code] = fut.result()
             except Exception as exc:  # noqa: BLE001
                 basic_results[code] = None
-                basic_errors[code] = str(exc)
-                err("eastmoney_f10_jbgk", code, str(exc))
+                basic_failures[code] = exc_failure(exc)
 
-    funds_meta: dict[str, dict] = {}
-    fresh_meta_codes: set[str] = set()  # 本次 F10 成功解析到有效基金简称的代码（摘要计数只算这些，不把沿用旧缓存算成功）
+    meta_candidates = []
+    fresh_meta_codes: set[str] = set()
     for f in cfg["funds"]:
         code = f["code"]
         fresh = basic_results.get(code)
-        old_meta = old_funds.get(code) or {}
-        fresh_name = str((fresh or {}).get("name") or "").strip()
+        old_meta = old_funds.get(code) if isinstance(old_funds.get(code), dict) else None
         meta = None
-        if fresh and fresh_name:
-            # 必须解析到有效基金简称才采信 F10 元数据；只有类型没有简称（如无效代码 999999）不可信
-            meta = {
-                "name": fresh_name, "type": fresh.get("type") or "unknown",
-                "tracked_index_raw": fresh.get("tracked_index_raw"), "fetched_at": now,
-                "source_url": fresh.get("source_url"),
-            }
-            fresh_meta_codes.add(code)
-        elif old_meta.get("name"):
-            # 单源失败：沿用旧缓存中同一代码的最近成功值，并标 carried_from
-            meta = dict(old_meta)
-            meta["carried_from"] = old_meta.get("carried_from") or old_meta.get("fetched_at")
-            if fresh is not None and code not in basic_errors:
-                err("eastmoney_f10_jbgk", code, "F10 基本概况未解析到有效基金简称，沿用旧缓存")
+        failure = None
+        if code in basic_failures:
+            failure = basic_failures[code]
+        elif not isinstance(fresh, dict):
+            failure = ("invalid_structure", "F10 基本概况抓取结果不是对象")
+        else:
+            raw_name, raw_type = fresh.get("name"), fresh.get("type")
+            name_ok = isinstance(raw_name, str) and bool(raw_name.strip()) and raw_name.strip() != code
+            type_ok = isinstance(raw_type, str) and bool(raw_type.strip()) and raw_type.strip() != "unknown"
+            if name_ok and type_ok:
+                meta = {"name": raw_name.strip(), "type": raw_type.strip(), "tracked_index_raw": fresh.get("tracked_index_raw"),
+                        "fetched_at": now, "source_url": fresh.get("source_url")}
+                fresh_meta_codes.add(code)
+            else:
+                failure = ("invalid_metadata", "F10 基本概况未解析出有效基金简称或类型")
+        old_trusted = old_meta is not None and lt.metadata_trusted(code, old_meta)
+        if failure is not None:
+            if old_trusted:
+                meta = dict(old_meta)
+                meta["carried_from"] = _orig_time(old_meta, "funds")
+                add_error("eastmoney_f10_jbgk", code, failure[0], failure[1] + "；无旧缓存可沿用", True)
+            else:
+                tail = "；旧缓存缺少有效基金简称或类型，已丢弃且无有效旧缓存可沿用" if old_meta is not None else "；无旧缓存可沿用"
+                add_error("eastmoney_f10_jbgk", code, failure[0], failure[1] + tail, False)
+                continue
         if meta is None:
-            # 旧缓存也没有：不写入猜测值；读取侧回退本地 etf_basic 或代码本身（未知代码按 degraded 处理）
-            if fresh is not None and code not in basic_errors:
-                err("eastmoney_f10_jbgk", code, "F10 基本概况未解析到有效基金简称（可能是无效代码或页面改版）")
-            if code in basic_errors:
-                log(f"[funds] {code} F10 失败且无旧缓存：{basic_errors[code]}")
+            add_error("eastmoney_f10_jbgk", code, "invalid_metadata", "F10 基本概况未返回有效结果；无旧缓存可沿用", False)
             continue
-        lf = local_basic.get(code) or {}
-        idx_name, idx_code, _ = lt.resolve_tracking(f, meta, lf.get("index_name"), index_map)
-        meta["index"] = idx_name
-        meta["index_code"] = idx_code
-        if idx_code is None:
-            err("index_resolve", code, f"跟踪指数未识别（原文：{meta.get('tracked_index_raw')!r}）")
-        funds_meta[code] = meta
+        meta["_from_failure"] = failure is not None
+        meta["_orig_time"] = _orig_time(meta, "funds")
+        m = lt.resolve_fund_mapping(f, meta, code, (local_basic.get(code) or {}).get("index_name"), index_map)
+        meta["index"], meta["index_code"] = m["index"], m["index_code"]
+        meta_candidates.append((f, meta))
+    # 刷新继承旧 F10 时必须先核对配置意图与当前支持规则，不能把仅展示的旧映射洗成新权威。
+    # F10 沿用只依赖该基金配置意图和可信缓存；同只基金支持的指数随注册表，无须拿旧显示文本猜测。
+    choices = {f["code"]: lt.resolve_fund_mapping(f, None, f["code"], None, {}) for f in cfg["funds"]}
 
-    # 本次配置解析出的 (code, index_code) 对与所需指数代码（含配置手动覆盖但 F10 失败的条目）
-    pairs: list[tuple[str, str | None]] = []
-    needed_codes: list[str] = []
-    for f in cfg["funds"]:
-        cf = funds_meta.get(f["code"]) or {}
-        lf = local_basic.get(f["code"]) or {}
-        _, ic, _ = lt.resolve_tracking(f, cf, lf.get("index_name"), index_map)
-        pairs.append((f["code"], ic))
-        if ic and ic not in needed_codes:
-            needed_codes.append(ic)
+    # 一次有效映射既决定本次取数范围，也决定指纹；不要再次用展示指数或单独解析覆盖有效结果。
+    # 刷新侧 F10 字典是权威快照；支持判断统一委托 resolve_fund_mapping，不另写映射规则。
+    raw_meta = {f["code"]: meta for f, meta in meta_candidates}
+    # 先统一本轮可沿用的 F10 快照；指数请求、旧值裁剪和指纹共用权威元数据。
+    local = {"etf_basic": local_basic, "index_map": index_map}
+    plan_cache = {"funds": {code: meta for code, meta in raw_meta.items()
+                            if code in choices and lt.metadata_trusted(code, meta)}}
+    mapping_plan = lt._finance_mapping_plan(cfg, plan_cache, local)
+    needed_codes = list(dict.fromkeys(item["index_code"] for item in mapping_plan if item["index_code"] is not None))
+    # 当前有效/仍支持的预算不把不能沿用的失败旧读取写进当前资格。
+    active_codes = {item["code"] for item in mapping_plan if item["mapping_mode"] is not None}
+    # 元数据字典保留可信项的展示码（如手动未支持指数）供诊断；匹配与归集只用 mapping_plan。
+    funds_meta = {f["code"]: meta for f, meta in meta_candidates if lt.metadata_trusted(f["code"], meta)}
+    for item in mapping_plan:
+        code = item["code"]
+        meta = funds_meta.get(code)
+        if meta is None:
+            continue
+        flags = meta.pop("_fund_failure", None)
+        failed = meta.pop("_from_failure", False)
+        if failed:
+            flags = next((e for e in errors if e["source"] == "eastmoney_f10_jbgk" and e["target"] == code), None)
+            orig = meta.pop("_orig_time", None)
+            for cached in errors:
+                if cached is flags:
+                    cached["carried"] = True
+                    cached["message"] = f"F10 源失败；{'沿用旧缓存' if orig else '旧缓存不可用'}（fetched_at {orig}）"
+            continue
+        meta.pop("_orig_time", None)
+        if item["resolution"]["metadata_valid"] and item["resolution"]["index_fund"] and item["resolution"]["index_code"] is None:
+            add_error("eastmoney_f10_jbgk", code, "unresolved_index",
+                      f"跟踪指数未识别（原文：{meta.get('tracked_index_raw')!r}）；未纳入任何聚合", False)
     log(f"[plan] 基金 {len(codes)} 只；待抓取指数 {len(needed_codes)} 个：{', '.join(needed_codes) or '无'}")
 
-    # ---- 2) 指数级数据 + 基金重仓 + 国债（并发 ≤4，逐任务隔离失败）----
-    results: dict = {"cs_val": None, "dj_cur": None, "treasury": None, "holdings": {}, "pe_hist": {}, "top10": {}}
-    failures: dict[tuple[str, str | None], str] = {}
+    # ---- 2) 指数级数据 + 基金重仓 + 国债（并发 ≤4；结果保留 成功/合法未覆盖/失败 三态）----
+    results: dict[tuple[str, str | None], tuple[str, object]] = {}
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futs = {
+        futs: dict = {
             pool.submit(src.fetch_csindex_valuation): ("cs_val", None),
             pool.submit(src.fetch_danjuan_current): ("dj_cur", None),
             pool.submit(src.fetch_treasury, log): ("treasury", None),
@@ -287,231 +393,365 @@ def _refresh_body(log) -> dict:
             futs[pool.submit(src.fetch_csindex_pe_history, ic)] = ("pe_hist", ic)
             futs[pool.submit(src.fetch_csindex_top10, ic)] = ("top10", ic)
         for fut in as_completed(futs):
-            kind, key = futs[fut]
+            key = futs[fut]
             try:
-                res = fut.result()
+                results[key] = ("ok", fut.result())
             except Exception as exc:  # noqa: BLE001
-                failures[(kind, key)] = str(exc)
-                continue
-            if kind in ("holdings", "pe_hist", "top10"):
-                results[kind][key] = res
+                results[key] = ("err", exc)
+
+    def result_status(key) -> tuple[str, object]:
+        """取 (状态, 值/异常)；未提交的键视为失败（避免静默成功）。"""
+        return results.get(key, ("err", RuntimeError("任务未执行")))
+
+    # ---- 3) 蛋卷当前：整分区源；失败按旧缓存保留（仅所需代码），成功但缺所需代码记未覆盖 ----
+    # 不再用的旧读数清掉本轮回填标记，确保缓存中只有真正可用的旧项。
+    old_dj = old.get("danjuan") if isinstance(old.get("danjuan"), dict) else {}
+    old_dj_cur = old_dj.get("current") if isinstance(old_dj.get("current"), dict) else {}
+    dj_st, dj_val = result_status(("dj_cur", None))
+    dj_cur_fresh = False
+    dj_carried: str | None = None
+    dj_current: dict = {}
+    dj_as_of = None
+    if (dj_st == "ok" and isinstance(dj_val, dict) and isinstance(dj_val.get("current"), dict)
+            and isinstance(dj_val.get("as_of"), str) and dj_val.get("as_of")):
+        dj_cur_fresh = True
+        dj_as_of = dj_val.get("as_of")
+        resp_current = dj_val["current"]
+        for c in needed_codes:
+            if isinstance(resp_current.get(c), dict):
+                dj_current[c] = _fresh_copy(resp_current[c])
             else:
-                results[kind] = res
-
-    # ---- 3) 蛋卷历史（依赖当前估值列表给出 SH/SZ 前缀代码）----
-    old_dj = (old or {}).get("danjuan") or {}
-    old_dj_cur = old_dj.get("current") or {}
-    dj_cur_res = results["dj_cur"]
-    dj_carried = None
-    if dj_cur_res is not None:
-        dj_current = {c: v for c, v in (dj_cur_res.get("current") or {}).items() if c in needed_codes}
-        dj_as_of = dj_cur_res.get("as_of")
+                # 已收到覆盖响应：即使旧库有此项，也不沿用，按实测未覆盖留缺口。
+                add_not_covered("danjuan_current", c, "响应整体有效（result_code=0）但未包含该指数代码")
     else:
-        msg = failures.get(("dj_cur", None), "未知错误")
-        dj_current = {c: dict(v) for c, v in old_dj_cur.items() if c in needed_codes}
-        if dj_current:
-            dj_carried = old_dj.get("carried_from") or old_dj.get("as_of")
-            dj_as_of = old_dj.get("as_of")
-            err("danjuan_current", "-", f"{msg}；沿用旧缓存（as_of {dj_as_of}）")
+        if dj_st == "err":
+            cat, msg = exc_failure(dj_val)
         else:
-            dj_as_of = None
-            err("danjuan_current", "-", msg)
+            cat, msg = "invalid_value", "蛋卷当前估值响应结构无效或缺少 as_of/current"
+        old_subset = {c: dict(old_dj_cur[c]) for c in needed_codes
+                      if isinstance(old_dj_cur.get(c), dict)
+                      and isinstance(old_dj_cur[c].get("as_of"), str) and old_dj_cur[c].get("as_of")}
+        old_orig = _orig_time(old_dj, "danjuan.current") if old_dj else None
+        if old_subset and old_orig:
+            dj_current = old_subset
+            dj_as_of = old_dj.get("as_of")
+            dj_carried = old_orig
+            for c in old_subset:
+                dj_current[c]["_retry_carry"] = old_orig
+        if old_subset and old_orig:
+            add_error("danjuan_current", "-", cat, f"{msg}；沿用旧缓存（as_of {old_orig}）", True)
+        else:
+            add_error("danjuan_current", "-", cat, msg + "；无旧缓存可沿用", False)
 
-    dj_targets = [(c, v.get("danjuan_code")) for c, v in dj_current.items() if v.get("danjuan_code")]
-    dj_hist_res: dict[str, dict] = {"pe": {}, "pb": {}}
-    dj_hist_fail: dict[tuple[str, str], str] = {}
+    # ---- 4) 蛋卷 PE/PB 历史（依赖当前估值列表给出 SH/SZ 前缀代码；逐键隔离）----
+    # 有当前成功估值时不重抓历史；只有源失败或当前读数字段仍缺失才用旧历史并计 carried。
+    dj_targets = [(c, v.get("danjuan_code")) for c, v in dj_current.items()
+                  if isinstance(v, dict) and v.get("danjuan_code")]
+    dj_hist: dict[tuple[str, str], tuple[str, object]] = {}
     if dj_targets:
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-            futs = {}
+            futs_h: dict = {}
             for c, full_code in dj_targets:
-                futs[pool.submit(src.fetch_danjuan_history, "pe", full_code)] = ("pe", c)
-                futs[pool.submit(src.fetch_danjuan_history, "pb", full_code)] = ("pb", c)
-            for fut in as_completed(futs):
-                kind, c = futs[fut]
+                futs_h[pool.submit(src.fetch_danjuan_history, "pe", full_code)] = ("pe", c)
+                futs_h[pool.submit(src.fetch_danjuan_history, "pb", full_code)] = ("pb", c)
+            for fut in as_completed(futs_h):
+                key = futs_h[fut]
                 try:
-                    dj_hist_res[kind][c] = fut.result()
+                    dj_hist[key] = ("ok", fut.result())
                 except Exception as exc:  # noqa: BLE001
-                    dj_hist_fail[(kind, c)] = str(exc)
+                    dj_hist[key] = ("err", exc)
 
     def assemble_dj_hist(kind: str, source_name: str) -> dict:
-        """组装蛋卷 PE/PB 历史：未覆盖 → 记 errors 不写；失败 → 沿用旧键并标 carried_from。"""
-        old_part = old_dj.get(f"{kind}_history") or {}
+        """组装蛋卷 PE/PB 历史：[] 为合法未覆盖（不写键不沿用）；失败沿用旧键并标 carried_from。"""
+        old_part = old_dj.get(f"{kind}_history") if isinstance(old_dj.get(f"{kind}_history"), dict) else {}
         out: dict = {}
         for c, _ in dj_targets:
-            if c in dj_hist_res[kind]:
-                val = dj_hist_res[kind][c]
-                if val is not None:
-                    out[c] = val
-                else:
-                    err(source_name, c, "无数据（数据源未覆盖或接口参数失效）")
+            st, val = dj_hist.get((kind, c), ("err", RuntimeError("任务未执行")))
+            if st == "ok" and (val is None or (isinstance(val, dict) and not val.get("points"))):
+                add_not_covered(source_name, c, "result_code=0 且对应历史数组为空（数据源明确未覆盖）")
+                continue
+            failure: tuple[str, str] | None = None
+            if st == "err":
+                failure = exc_failure(val)
+            elif not (isinstance(val, dict) and isinstance(val.get("points"), list) and val["points"]):
+                failure = ("invalid_value", f"蛋卷 {kind} 历史返回结构无效")
+            if failure is None:
+                out[c] = _fresh_copy(val)
+                continue
+            cat, msg = failure
+            old_item = old_part.get(c)
+            if _valid_points(old_item):
+                carried = dict(old_item)
+                orig = _orig_time(old_item, f"danjuan.{kind}_history")
+                carried["carried_from"] = orig
+                out[c] = carried
+                add_error(source_name, c, cat, f"{msg}；沿用旧缓存（as_of {orig}）", True)
             else:
-                msg = dj_hist_fail.get((kind, c), "未知错误")
-                if old_part.get(c):
-                    carried = dict(old_part[c])
-                    carried["carried_from"] = old_part[c].get("carried_from") or old_part[c].get("as_of")
-                    out[c] = carried
-                    err(source_name, c, f"{msg}；沿用旧缓存（as_of {old_part[c].get('as_of')}）")
-                else:
-                    err(source_name, c, msg)
+                add_error(source_name, c, cat, msg + "；无旧缓存可沿用", False)
         return out
 
     dj_pe = assemble_dj_hist("pe", "danjuan_pe_history")
     dj_pb = assemble_dj_hist("pb", "danjuan_pb_history")
 
-    # ---- 4) 中证数据组装 ----
-    old_cs = (old or {}).get("csindex") or {}
+    # ---- 5) 中证数据组装：整分区（估值快照）+ 逐键（PE 历史 / top10）----
+    old_cs = old.get("csindex") if isinstance(old.get("csindex"), dict) else {}
     old_cs_val = old_cs.get("valuation")
-    if results["cs_val"] is not None:
-        cs_valuation = results["cs_val"]
-    elif old_cs_val and old_cs_val.get("items"):
-        cs_valuation = dict(old_cs_val)
-        cs_valuation["carried_from"] = old_cs_val.get("as_of")
-        err("csindex_valuation", "-", f"{failures.get(('cs_val', None), '未知错误')}；沿用旧缓存（as_of {old_cs_val.get('as_of')}）")
+    cs_st, cs_val = result_status(("cs_val", None))
+    cs_val_fresh_ok = bool(
+        cs_st == "ok" and isinstance(cs_val, dict) and isinstance(cs_val.get("items"), list)
+        and isinstance(cs_val.get("as_of"), str) and cs_val.get("as_of")
+    )
+    if cs_val_fresh_ok:
+        cs_valuation = _fresh_copy(cs_val)
+        # 快照整体成功但未列出某所需指数：属于该指数的覆盖缺口（记 not_covered，不算失败、不沿用旧值）
+        listed_codes = {
+            lt.NAME_TO_CODE.get(it.get("indexName"))
+            for it in cs_valuation.get("items") or [] if isinstance(it, dict)
+        }
+        for ic in needed_codes:
+            if ic not in listed_codes:
+                add_not_covered("csindex_valuation", ic, "成功估值快照未列出该指数（数据源覆盖缺口）")
     else:
-        cs_valuation = {"as_of": None, "items": []}
-        err("csindex_valuation", "-", failures.get(("cs_val", None), "未知错误"))
+        if cs_st == "err":
+            cat, msg = exc_failure(cs_val)
+        else:
+            cat, msg = "invalid_value", "中证估值快照响应结构无效或缺少 as_of/items"
+        if isinstance(old_cs_val, dict) and isinstance(old_cs_val.get("items"), list) and old_cs_val["items"]:
+            carried = dict(old_cs_val)
+            orig = _orig_time(old_cs_val, "csindex.valuation")
+            carried["carried_from"] = orig
+            cs_valuation = carried
+            add_error("csindex_valuation", "-", cat, f"{msg}；沿用旧缓存（as_of {orig}）", True)
+        else:
+            cs_valuation = {"as_of": None, "items": []}
+            add_error("csindex_valuation", "-", cat, msg + "；无旧缓存可沿用", False)
 
-    old_pe = old_cs.get("pe_history") or {}
+    old_pe = old_cs.get("pe_history") if isinstance(old_cs.get("pe_history"), dict) else {}
     new_pe: dict = {}
+    pe_fresh_ok: set[str] = set()
     for ic in needed_codes:
-        if ic in results["pe_hist"]:
-            if results["pe_hist"][ic] is not None:
-                new_pe[ic] = results["pe_hist"][ic]
-            else:
-                err("csindex_pe_history", ic, "data 为空（数据源未覆盖）")
+        st, val = result_status(("pe_hist", ic))
+        if st == "ok" and (val is None or (isinstance(val, dict) and not val.get("points"))):
+            add_not_covered("csindex_pe_history", ic, "code=200 且 data=[]（数据源明确未覆盖）")
+            continue
+        failure = None
+        if st == "err":
+            failure = exc_failure(val)
+        elif not (isinstance(val, dict) and isinstance(val.get("points"), list) and val["points"]):
+            failure = ("invalid_value", f"中证 PE 历史返回结构无效（indexCode={ic}）")
+        if failure is None:
+            new_pe[ic] = _fresh_copy(val)
+            pe_fresh_ok.add(ic)
+            continue
+        cat, msg = failure
+        old_item = old_pe.get(ic)
+        if _valid_points(old_item):
+            carried = dict(old_item)
+            orig = _orig_time(old_item, "pe_history")
+            carried["carried_from"] = orig
+            new_pe[ic] = carried
+            add_error("csindex_pe_history", ic, cat, f"{msg}；沿用旧缓存（as_of {orig}）", True)
         else:
-            msg = failures.get(("pe_hist", ic), "未知错误")
-            if old_pe.get(ic):
-                carried = dict(old_pe[ic])
-                carried["carried_from"] = old_pe[ic].get("carried_from") or old_pe[ic].get("as_of")
-                new_pe[ic] = carried
-                err("csindex_pe_history", ic, f"{msg}；沿用旧缓存（as_of {old_pe[ic].get('as_of')}）")
-            else:
-                err("csindex_pe_history", ic, msg)
+            add_error("csindex_pe_history", ic, cat, msg + "；无旧缓存可沿用", False)
 
-    old_top = old_cs.get("top10") or {}
+    old_top = old_cs.get("top10") if isinstance(old_cs.get("top10"), dict) else {}
     new_top: dict = {}
+    top_fresh_ok: set[str] = set()
     for ic in needed_codes:
-        if ic in results["top10"]:
-            if results["top10"][ic] is not None:
-                new_top[ic] = results["top10"][ic]
-            else:
-                err("csindex_top10", ic, "weightList 为空（数据源未覆盖）")
+        st, val = result_status(("top10", ic))
+        if st == "ok" and (val is None or (isinstance(val, dict) and not val.get("stocks"))):
+            add_not_covered("csindex_top10", ic, "code=200 且 weightList 为 null/空（数据源明确未覆盖）")
+            continue
+        failure = None
+        if st == "err":
+            failure = exc_failure(val)
+        elif not (isinstance(val, dict) and isinstance(val.get("stocks"), list) and val["stocks"]):
+            failure = ("invalid_value", f"中证 top10 返回结构无效（indexCode={ic}）")
+        if failure is None:
+            new_top[ic] = _fresh_copy(val)
+            top_fresh_ok.add(ic)
+            continue
+        cat, msg = failure
+        old_item = old_top.get(ic)
+        if isinstance(old_item, dict) and isinstance(old_item.get("stocks"), list) and old_item["stocks"]:
+            carried = dict(old_item)
+            orig = _orig_time(old_item, "top10")
+            carried["carried_from"] = orig
+            new_top[ic] = carried
+            add_error("csindex_top10", ic, cat, f"{msg}；沿用旧缓存（as_of {orig}）", True)
         else:
-            msg = failures.get(("top10", ic), "未知错误")
-            if old_top.get(ic):
-                carried = dict(old_top[ic])
-                carried["carried_from"] = old_top[ic].get("carried_from") or old_top[ic].get("as_of")
-                new_top[ic] = carried
-                err("csindex_top10", ic, f"{msg}；沿用旧缓存（as_of {old_top[ic].get('as_of')}）")
-            else:
-                err("csindex_top10", ic, msg)
+            add_error("csindex_top10", ic, cat, msg + "；无旧缓存可沿用", False)
 
-    # ---- 5) 基金重仓（t9 修复 F2：严格值域校验；本次失败/异常不得写成成功，旧缓存也要校验后才沿用）----
-    old_hold = (old or {}).get("fund_holdings") or {}
+    # ---- 6) 基金重仓（严格值域校验；本次失败不得写成成功，旧缓存通过校验才沿用）----
+    old_hold = old.get("fund_holdings") if isinstance(old.get("fund_holdings"), dict) else {}
     new_hold: dict = {}
-    fresh_hold_codes: set[str] = set()  # 本次成功解析且通过值域校验的代码（摘要计数只算这些）
+    fresh_hold_codes: set[str] = set()
     for code in codes:
+        if code not in active_codes:
+            # 未纳入有效计划的基金既不读取旧重仓沿用，也不接受抓取器返回值或计入成功/错误。
+            continue
         old_item = old_hold.get(code)
         if old_item is not None:
             old_ok, old_reason = src.validate_fund_holdings(old_item)
         else:
             old_ok, old_reason = False, "无旧缓存"
-        msg: str | None = None
-        if code in results["holdings"]:
-            item = results["holdings"][code]
-            if item is not None:
-                valid, reason = src.validate_fund_holdings(item)
-                if valid:
-                    new_hold[code] = item
-                    fresh_hold_codes.add(code)
-                    continue
-                msg = f"解析结果值域校验失败：{reason}"
-            else:
-                msg = "未解析到季报前十大重仓（数据源未覆盖或无数据）"
+        st, val = result_status(("holdings", code))
+        if st == "ok" and val is None:
+            # 合法未覆盖：当年与上一年均无「股票投资明细」数据块；不写键、不沿用旧键、不计成功
+            add_not_covered("eastmoney_f10_jjcc", code, "当年与上一年均无股票投资明细数据块（数据源明确未覆盖）")
+            continue
+        failure: tuple[str, str] | None = None
+        if st == "err":
+            failure = exc_failure(val)
+        elif not isinstance(val, dict):
+            failure = ("invalid_value", "F10 季报持仓抓取结果不是对象")
         else:
-            msg = failures.get(("holdings", code), "未知错误")
-        # 走到这里说明本次没有有效结果：只沿用「值域校验通过」的旧缓存；坏旧缓存丢弃并记录原因
+            valid, reason = src.validate_fund_holdings(val)
+            if valid:
+                new_hold[code] = _fresh_copy(val)
+                fresh_hold_codes.add(code)
+                continue
+            failure = ("invalid_value", f"解析结果值域校验失败：{reason}")
+        cat, msg = failure
         if old_ok:
             carried = dict(old_item)
-            carried["carried_from"] = old_item.get("carried_from") or old_item.get("report_date")
+            orig = _orig_time(old_item, "fund_holdings")
+            carried["carried_from"] = orig
             new_hold[code] = carried
-            err("eastmoney_f10_jjcc", code, f"{msg}；沿用旧缓存（报告期 {old_item.get('report_date')}）")
+            add_error("eastmoney_f10_jjcc", code, cat, f"{msg}；沿用旧缓存（报告期 {orig}）", True)
         else:
             extra = "" if old_item is None else f"；旧缓存同样无效已丢弃（{old_reason}）"
-            err("eastmoney_f10_jjcc", code, msg + extra)
+            tail = "；无旧缓存可沿用" if old_item is None else ""
+            add_error("eastmoney_f10_jjcc", code, cat, msg + extra + tail, False)
 
-    # ---- 6) 国债 ----
-    old_tr = (old or {}).get("treasury")
-    tr_res = results["treasury"]
+    # ---- 7) 国债（整分区；任一分页失败即整源失败，不返回残缺序列）----
+    old_tr = old.get("treasury") if isinstance(old.get("treasury"), dict) else {}
+    tr_st, tr_val = result_status(("treasury", None))
+    tr_fresh = False
+    tr_carried = False
     tr_pages = None
-    if tr_res is not None:
-        treasury = {"as_of": tr_res["as_of"], "points": tr_res["points"]}
-        tr_pages = tr_res.get("pages")
-    elif old_tr and old_tr.get("points"):
-        treasury = dict(old_tr)
-        treasury["carried_from"] = old_tr.get("carried_from") or old_tr.get("as_of")
-        err("treasury", "-", f"{failures.get(('treasury', None), '未知错误')}；沿用旧缓存（as_of {old_tr.get('as_of')}）")
+    if (tr_st == "ok" and isinstance(tr_val, dict) and isinstance(tr_val.get("points"), list)
+            and tr_val["points"] and isinstance(tr_val.get("as_of"), str) and tr_val.get("as_of")):
+        tr_fresh = True
+        treasury = {"as_of": tr_val.get("as_of"), "points": tr_val.get("points")}
+        tr_pages = tr_val.get("pages")
     else:
-        treasury = {"as_of": None, "points": []}
-        err("treasury", "-", failures.get(("treasury", None), "未知错误"))
+        if tr_st == "err":
+            cat, msg = exc_failure(tr_val)
+        else:
+            cat, msg = "invalid_value", "国债收益率响应结构无效或缺少有效数据点"
+        if isinstance(old_tr, dict) and isinstance(old_tr.get("points"), list) and old_tr["points"]:
+            carried = dict(old_tr)
+            orig = _orig_time(old_tr, "treasury")
+            carried["carried_from"] = orig
+            treasury = carried
+            tr_carried = True
+            add_error("treasury", "-", cat, f"{msg}；沿用旧缓存（as_of {orig}）", True)
+        else:
+            treasury = {"as_of": None, "points": []}
+            add_error("treasury", "-", cat, msg + "；无旧缓存可沿用", False)
 
-    # ---- 7) 组装并原子写缓存 ----
+    # ---- 8) 汇总摘要（成功计数只统计本次真正成功的条目；先算摘要再原子写缓存）----
+    meta_ok = len(fresh_meta_codes)
+
+    def index_has_fresh_valuation(ic: str) -> bool:
+        """该指数本次是否至少拿到一个可用估值字段（PE/PB/股息率）；沿用旧值/未覆盖都不算。"""
+        if cs_val_fresh_ok:
+            for it in cs_valuation.get("items") or []:
+                if isinstance(it, dict) and lt.NAME_TO_CODE.get(it.get("indexName")) == ic and any(
+                    isinstance(it.get(k), (int, float)) and not isinstance(it.get(k), bool) and it.get(k) > 0
+                    for k in ("peg", "pb", "dp")
+                ):
+                    return True
+        if ic in pe_fresh_ok:
+            return True
+        if dj_cur_fresh:
+            cur = dj_current.get(ic) or {}
+            if any(isinstance(cur.get(k), (int, float)) and not isinstance(cur.get(k), bool) and cur.get(k) > 0
+                   for k in ("pe", "pb", "yeild")):
+                return True
+        return False
+
+    # 本轮新已尝试沿用的旧值不计成功；整源失败时保留的整块旧估值、旧合并快照都不冒充新鲜结果。
+    def index_has_fresh_valuation(ic: str) -> bool:
+        if cs_val_fresh_ok:
+            for it in cs_valuation.get("items") or []:
+                if isinstance(it, dict) and lt.NAME_TO_CODE.get(it.get("indexName")) == ic and any(
+                    isinstance(it.get(k), (int, float)) and not isinstance(it.get(k), bool) and it.get(k) > 0
+                    for k in ("peg", "pb", "dp")
+                ):
+                    return True
+        if ic in pe_fresh_ok:
+            return True
+        if ic in needed_codes and dj_cur_fresh:
+            cur = dj_current.get(ic) or {}
+            if "_retry_carry" not in cur and not cur.get("carried_from") and any(
+                    isinstance(cur.get(k), (int, float)) and not isinstance(cur.get(k), bool) and cur.get(k) > 0
+                    for k in ("pe", "pb", "yeild")):
+                return True
+        return False
+
+    val_ok = sum(1 for ic in needed_codes if index_has_fresh_valuation(ic))
+    top10_ok = len(top_fresh_ok)
+    hold_ok = len(fresh_hold_codes)
+    if tr_fresh:
+        tr_part = f"国债 {tr_pages} 页" if isinstance(tr_pages, int) and not isinstance(tr_pages, bool) and tr_pages > 0 else "国债已刷新"
+    elif tr_carried:
+        tr_part = "国债沿用旧缓存（未计成功）"
+    else:
+        tr_part = "国债失败"
+    counts = (
+        f"基金元数据 {meta_ok}/{len(codes)}；估值 {val_ok}/{len(needed_codes)}；"
+        f"成分权重 {top10_ok}/{len(needed_codes)}；基金重仓 {hold_ok}/{len(codes)}；{tr_part}"
+    )
+    if errors:
+        message = f"已刷新（部分源失败，旧缓存已保留或缺口已标注）：{counts}；失败 {len(errors)} 项"
+    else:
+        message = f"已刷新：{counts}"
+
+    # ---- 9) 组装并原子写缓存（仅组装完成后 .tmp + os.replace；失败由 run_refresh 记致命失败）----
     danjuan_out: dict = {"as_of": dj_as_of, "current": dj_current, "pe_history": dj_pe, "pb_history": dj_pb}
+    if dj_cur_fresh:
+        for item in dj_current.values():
+            if isinstance(item, dict) and "_retry_carry" in item:
+                item["carried_from"] = item.pop("_retry_carry")
     if dj_carried:
         danjuan_out["carried_from"] = dj_carried
+    # 契约以本次刷新实际取得的源键和错误为计数口径；继续保留的旧分区仍保留原时点。
+    for vals in (dj_current, dj_pe, dj_pb, new_pe, new_top, new_hold):
+        for item in vals.values():
+            if isinstance(item, dict):
+                item.pop("_retry_carry", None)
+    cs_valuation.pop("_retry_carry", None)
     new_cache = {
-        "schema_version": 1,
+        "schema_version": lt.CACHE_SCHEMA_VERSION,
         "fetched_at": now,
-        "config_fingerprint": lt.config_fingerprint([{"code": c, "index_code": ic} for c, ic in pairs]),
+        "config_fingerprint": lt.config_fingerprint({**cfg, "mapping_plan": mapping_plan}),
         "funds": funds_meta,
         "csindex": {"valuation": cs_valuation, "pe_history": new_pe, "top10": new_top},
         "danjuan": danjuan_out,
         "treasury": treasury,
         "fund_holdings": new_hold,
         "errors": errors,
+        "not_covered": not_covered,
     }
+    if dj_cur_fresh:
+        for c, obj in dj_current.items():
+            if c in resp_current:
+                obj.pop("carried_from", None)
+            elif obj.get("carried_from"):
+                obj["as_of"] = obj["carried_from"]
     _atomic_write_json(CACHE_PATH, new_cache)
-
-    # ---- 8) 汇总摘要（写入刷新状态）----
-    # 摘要里的「成功计数」只统计本次真正解析成功并通过校验的条目；沿用旧缓存/失败的不算成功（另见「失败 N 项」）
-    meta_ok = len(fresh_meta_codes)
-
-    def has_valuation(ic: str) -> bool:
-        """该指数是否至少拿到 PE/PB/股息率之一（用于摘要里的估值覆盖计数）。"""
-        for it in cs_valuation.get("items") or []:
-            if lt.NAME_TO_CODE.get(it.get("indexName")) == ic and any(it.get(k) for k in ("peg", "pb", "dp")):
-                return True
-        if ic in new_pe:
-            return True
-        cur = dj_current.get(ic) or {}
-        return any(cur.get(k) for k in ("pe", "pb", "yeild"))
-
-    val_ok = sum(1 for ic in needed_codes if has_valuation(ic))
-    top10_ok = sum(1 for ic in needed_codes if ic in new_top)
-    hold_ok = len(fresh_hold_codes)
-    if tr_pages:
-        tr_part = f"国债 {tr_pages} 页"
-    elif treasury.get("points"):
-        tr_part = "国债沿用旧缓存"
-    else:
-        tr_part = "国债失败"
-    message = (
-        f"已刷新：基金元数据 {meta_ok}/{len(codes)}；估值 {val_ok}/{len(needed_codes)}；"
-        f"成分权重 {top10_ok}/{len(needed_codes)}；基金重仓 {hold_ok}/{len(codes)}；{tr_part}"
-    )
-    if errors:
-        message += f"；失败 {len(errors)} 项（已沿用旧缓存或标记缺口）"
     log(f"[done] {message}")
     return {"message": message, "errors": errors}
 
 
 def main() -> int:
-    """CLI 入口：退出码 0 表示成功/部分成功并已写缓存；非 0 表示配置错误、锁占用或写文件失败。"""
+    """CLI 入口：退出码 0 仅全量成功（ok=true）；部分失败或致命失败退出码 1（摘要仍打印，errors 已写入缓存）。"""
     t0 = time.time()
     print(f"[longterm_refresh] 开始刷新（{_now_iso()}）…", flush=True)
     status = run_refresh(log=lambda msg: print(msg, flush=True))
-    print(f"[longterm_refresh] 结束：ok={status.get('ok')}，耗时 {time.time() - t0:.1f}s", flush=True)
+    print(f"[longterm_refresh] 结束：ok={status.get('ok')}，partial={status.get('partial')}，耗时 {time.time() - t0:.1f}s", flush=True)
     return 0 if status.get("ok") else 1
 
 

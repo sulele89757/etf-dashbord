@@ -32,11 +32,41 @@ REF_TREASURY = "https://data.eastmoney.com/"
 
 
 class SourceError(RuntimeError):
-    """外部数据源请求或解析失败。"""
+    """外部数据源请求或解析失败。
+
+    category 为 REVIEW_FIX_SPEC §4.3 的错误分类枚举之一（transport / empty_response / invalid_json /
+    rate_limited / business_code / invalid_structure / invalid_value / invalid_metadata / unresolved_index），
+    由 longterm_refresh 原样写入 errors[].category，便于读取侧与验收定位失败类型。
+    """
+
+    category = "invalid_structure"
+
+    def __init__(self, message: str, category: str | None = None):
+        """保存诊断消息并设置 errors 分类 category（缺省用类属性默认分类）。"""
+        super().__init__(message)
+        if category:
+            self.category = category
 
 
 class HoldingsParseError(SourceError):
-    """F10 季报前十大重仓解析失败（表头不识别、列缺失、报告期异常、值域异常等），消息即诊断原因。"""
+    """F10 季报前十大重仓解析失败（表头不识别、列缺失、报告期异常、值域异常等），消息即诊断原因。
+
+    按 REVIEW_FIX_SPEC §4.6 R13 归为 invalid_value（解析结构存在但内容不合法）。
+    """
+
+    category = "invalid_value"
+
+
+# 响应体里常见的限流/登录/验证码标记：JSON 解析失败或 F10 页面不可识别结构时据此区分 rate_limited 与 invalid_json/invalid_structure
+_RATE_LIMIT_MARKERS = (
+    "验证码", "访问过于频繁", "过于频繁", "频繁", "稍后再试", "请稍后", "系统繁忙",
+    "请重新登录", "重新登录", "请登录", "登录",
+)
+
+
+def _is_rate_limited_text(text: str) -> bool:
+    """响应文本是否含限流/登录/验证码标记（用于错误分类，不用于正常结构判定）。"""
+    return any(marker in (text or "") for marker in _RATE_LIMIT_MARKERS)
 
 
 # 前十大「占净值比例」合计容差：四舍五入可能让合计略高于 100（每只 2 位小数，最大误差 0.05）
@@ -64,21 +94,31 @@ def _http_get(url: str, referer: str, timeout: float, retries: int) -> bytes:
             last = exc
             if attempt < retries:
                 time.sleep(0.6 * (2 ** attempt))
-    raise SourceError(f"{type(last).__name__}: {last}")
+    # 非 2xx（HTTPError）、超时、连接/DNS/TLS 等统一归 transport（REVIEW_FIX_SPEC §4.2 统一 HTTP 层）
+    detail = f"{type(last).__name__}: {last}"
+    status = getattr(last, "code", None)
+    if status is not None:
+        detail = f"HTTP {status}：{last}"
+    raise SourceError(f"HTTP 请求失败：{detail}", category="transport")
 
 
 def http_get_text(url: str, referer: str, timeout: float = 15, retries: int = 2) -> str:
-    """GET 文本（UTF-8，替换非法字节）。"""
-    return _http_get(url, referer, timeout, retries).decode("utf-8", "replace")
+    """GET 文本（UTF-8，替换非法字节）；HTTP 200 但 body 为空/全空白 → empty_response。"""
+    text = _http_get(url, referer, timeout, retries).decode("utf-8", "replace")
+    if not text.strip():
+        raise SourceError("响应体为空（HTTP 200 但 body 为空或全空白）", category="empty_response")
+    return text
 
 
 def http_get_json(url: str, referer: str, timeout: float = 15, retries: int = 2):
-    """GET JSON；解析失败同样视为源失败。"""
+    """GET JSON；解析失败按是否含限流/登录标记归 rate_limited 或 invalid_json。"""
     text = http_get_text(url, referer, timeout, retries)
     try:
         return json.loads(text)
     except ValueError as exc:
-        raise SourceError(f"JSON 解析失败：{exc}")
+        if _is_rate_limited_text(text):
+            raise SourceError(f"响应被限流或需登录（非 JSON）：{exc}", category="rate_limited") from exc
+        raise SourceError(f"JSON 解析失败：{exc}", category="invalid_json") from exc
 
 
 def _ms_to_date(ms) -> str | None:
@@ -104,8 +144,10 @@ def _norm_date(value) -> str | None:
 
 
 def _num(value) -> float | None:
-    """数值或 None（bool 不算数值）。"""
+    """有限数值或 None（bool 不算数值；NaN/Inf 视为无效）。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
         return None
     return float(value)
 
@@ -151,9 +193,24 @@ def parse_f10_jbgk(text: str, code: str) -> dict:
 
 
 def fetch_fund_basic(code: str) -> dict:
-    """抓取并解析单只基金 F10 基本概况。"""
+    """抓取并解析单只基金 F10 基本概况。
+
+    成功判据（REVIEW_FIX_SPEC §4.2）：HTTP 200（空 body 由 http_get_text 抛 empty_response）且页面含
+    可识别结构（「基金类型」行或含「基金基本概况」的 title）即返回解析对象；不可识别结构时含限流/
+    验证码/登录标记归 rate_limited，否则 invalid_structure。name/type 的有效性由刷新侧按
+    invalid_metadata 判定（有效结构但无有效简称/类型仍属失败，不在此处猜值）。
+    """
     url = f"https://fundf10.eastmoney.com/jbgk_{code}.html"
     text = http_get_text(url, REF_F10, timeout=15, retries=2)
+    title_ok = bool(re.search(r"<title[^>]*>[^<]*基金基本概况", text, re.S | re.I))
+    type_row_ok = bool(re.search(r"<th[^>]*>\s*基金类型\s*</th>\s*<td[^>]*>", text, re.S))
+    if not (title_ok or type_row_ok):
+        if _is_rate_limited_text(text):
+            raise SourceError(f"F10 基本概况页面被限流或需登录（code={code}）", category="rate_limited")
+        raise SourceError(
+            f"F10 基本概况页面结构不可识别（code={code}：缺少基金类型行，标题不含基金基本概况）",
+            category="invalid_structure",
+        )
     parsed = parse_f10_jbgk(text, code)
     parsed["source_url"] = url
     return parsed
@@ -350,7 +407,9 @@ def fetch_fund_holdings(code: str, year: int) -> dict | None:
 
     只有解析成功才采用：当年为空不是错误，继续尝试上一年；任一年页面解析失败
     （表头不识别/列缺失/值域异常等）立即抛 HoldingsParseError（带 code/year/原因），
-    不静默回退、不返回坏数据；两年都没有数据返回 None。
+    不静默回退、不返回坏数据；两年都合法为空返回 None（合法未覆盖）。
+    响应必须为 F10 的 `var apidata={...content:"..."...}` JS 外层结构（REVIEW_FIX_SPEC §4.2）：
+    缺该结构时限流/登录页归 rate_limited，否则 invalid_structure；空 body 由 http_get_text 抛 empty_response。
     """
     for y in (year, year - 1):
         url = (
@@ -358,6 +417,15 @@ def fetch_fund_holdings(code: str, year: int) -> dict | None:
             f"&code={code}&topline=10&year={y}&month="
         )
         text = http_get_text(url, REF_F10, timeout=20, retries=2)
+        # 外层结构校验：缺少 var apidata / content 不得当作「无数据」，否则限流页会把旧持仓误判为合法未覆盖
+        has_wrapper = bool(re.search(r"var\s+apidata\s*=\s*\{", text)) and "content" in text
+        if not has_wrapper:
+            if _is_rate_limited_text(text):
+                raise SourceError(f"F10 季报持仓响应被限流或需登录（code={code}, year={y}）", category="rate_limited")
+            raise SourceError(
+                f"F10 季报持仓响应缺少 var apidata/content 结构（code={code}, year={y}）",
+                category="invalid_structure",
+            )
         try:
             parsed = parse_jjcc(text)
         except HoldingsParseError as exc:
@@ -372,56 +440,134 @@ def fetch_fund_holdings(code: str, year: int) -> dict | None:
 # ---------------------------------------------------------------------------
 
 def fetch_csindex_valuation() -> dict:
-    """中证官网指数估值快照（仅 8 只指数）；peg 字段是滚动市盈率 PE(TTM)，不是 PEG。"""
+    """中证官网指数估值快照（仅 8 只指数）；peg 字段是滚动市盈率 PE(TTM)，不是 PEG。
+
+    成功判据（REVIEW_FIX_SPEC §4.2）：JSON 对象；code 为 "200"/200；data 为对象；tradeDate 可归一为日期；
+    indexValuations 为非空数组且至少 1 条含 indexName 与至少一个有限正数 peg/pb/dp。该源没有「合法未覆盖」：
+    业务码非 200 → business_code，data/indexValuations 缺失或类型不符 → invalid_structure，
+    空数组/全无效/日期无效 → invalid_value；任何失败都抛 SourceError，绝不返回半成品。
+    """
     url = "https://www.csindex.com.cn/csindex-home/data-service/indexValuation"
     data = http_get_json(url, REF_CSINDEX, timeout=15, retries=2)
-    body = data.get("data") or {}
+    if not isinstance(data, dict):
+        raise SourceError("中证估值快照响应不是 JSON 对象", category="invalid_structure")
+    code = data.get("code")
+    if code not in ("200", 200):
+        raise SourceError(
+            f"中证估值快照业务码异常：code={code!r} msg={data.get('msg') or data.get('message')!r}",
+            category="business_code",
+        )
+    body = data.get("data")
+    if not isinstance(body, dict):
+        raise SourceError("中证估值快照缺少 data 对象（data 缺失/null/类型不符）", category="invalid_structure")
+    as_of = _norm_date(body.get("tradeDate"))
+    if not as_of:
+        raise SourceError(f"中证估值快照 tradeDate 无效：{body.get('tradeDate')!r}", category="invalid_value")
+    valuations = body.get("indexValuations")
+    if not isinstance(valuations, list):
+        raise SourceError("中证估值快照缺少 indexValuations 数组", category="invalid_structure")
     items = []
-    for it in body.get("indexValuations") or []:
-        items.append({
-            "indexName": it.get("indexName"),
+    valid_count = 0
+    for it in valuations:
+        if not isinstance(it, dict):
+            continue
+        index_name = it.get("indexName")
+        if not isinstance(index_name, str) or not index_name.strip():
+            continue
+        row = {
+            "indexName": index_name.strip(),
             "pe": _num(it.get("pe")),
             "peg": _num(it.get("peg")),
             "pb": _num(it.get("pb")),
             "dp": _num(it.get("dp")),
             "tradeDate": _norm_date(it.get("tradeDate")),
-        })
-    return {"as_of": _norm_date(body.get("tradeDate")), "items": items}
+        }
+        # 有效条目：至少一个有限正数估值字段（peg/pb/dp）
+        if any(isinstance(row[k], float) and row[k] > 0 for k in ("peg", "pb", "dp")):
+            valid_count += 1
+        items.append(row)
+    if not valuations or not items or valid_count == 0:
+        raise SourceError("中证估值快照 indexValuations 为空或无有效条目", category="invalid_value")
+    return {"as_of": as_of, "items": items}
 
 
 def fetch_csindex_pe_history(code: str) -> dict | None:
     """中证官网滚动市盈率历史（日频，单只响应可达 300KB+，超时给足 45s）。
 
-    返回 {"as_of", "points":[[date, pe], ...]}；data 为空视为数据源未覆盖，返回 None。
+    返回 {"as_of", "points":[[date, pe], ...]}。
+    契约（REVIEW_FIX_SPEC §4.2）：code 必须为 200；data 必须存在且为数组（缺失/null/非数组 → invalid_structure）；
+    code 200 且 data==[] 才是合法未覆盖（返回 None）；非空但零有效点 → invalid_value；业务码非 200 → business_code。
     """
     url = f"https://www.csindex.com.cn/csindex-home/perf/indexCsiDsPe?indexCode={code}"
     data = http_get_json(url, REF_CSINDEX, timeout=45, retries=2)
+    if not isinstance(data, dict):
+        raise SourceError(f"中证 PE 历史响应不是 JSON 对象（code={code}）", category="invalid_structure")
+    if data.get("code") not in ("200", 200):
+        raise SourceError(
+            f"中证 PE 历史业务码异常（indexCode={code}）：code={data.get('code')!r} msg={data.get('msg') or data.get('message')!r}",
+            category="business_code",
+        )
+    if "data" not in data or data.get("data") is None:
+        raise SourceError(f"中证 PE 历史缺少 data 数组（indexCode={code}）", category="invalid_structure")
+    rows = data.get("data")
+    if not isinstance(rows, list):
+        raise SourceError(f"中证 PE 历史 data 不是数组（indexCode={code}）", category="invalid_structure")
+    if not rows:
+        return None  # code=200 且 data=[]：数据源明确未覆盖
     points = []
-    for row in data.get("data") or []:
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
         d = _norm_date(row.get("tradeDate"))
         v = _num(row.get("peg"))
         if d and v is not None and v > 0:
             points.append([d, v])
     if not points:
-        return None
+        raise SourceError(f"中证 PE 历史非空但无有效数据点（indexCode={code}）", category="invalid_value")
     points.sort(key=lambda p: p[0])
     return {"as_of": points[-1][0], "points": points}
 
 
 def fetch_csindex_top10(code: str) -> dict | None:
-    """中证官网指数前十大成分权重；weightList 为空视为未覆盖（深证系 399006 等），返回 None。"""
+    """中证官网指数前十大成分权重。
+
+    契约（REVIEW_FIX_SPEC §4.2）：code 必须 200；data 必须为对象；仅当 weightList 键存在且为 null 或 []
+    （深证系 399006 等实测）才是合法未覆盖返回 None；weightList 键缺失、data 缺失/null → invalid_structure；
+    非空但零有效条、updateDate 无效、top10Sum 存在但非有限正数 → invalid_value。
+    """
     url = f"https://www.csindex.com.cn/csindex-home/index/weight/top10new/{code}"
     data = http_get_json(url, REF_CSINDEX, timeout=20, retries=2)
-    body = data.get("data") or {}
-    weight_list = body.get("weightList") or []
-    if not weight_list:
-        return None
+    if not isinstance(data, dict):
+        raise SourceError(f"中证 top10 响应不是 JSON 对象（{code}）", category="invalid_structure")
+    if data.get("code") not in ("200", 200):
+        raise SourceError(
+            f"中证 top10 业务码异常（{code}）：code={data.get('code')!r} msg={data.get('msg') or data.get('message')!r}",
+            category="business_code",
+        )
+    body = data.get("data")
+    if not isinstance(body, dict):
+        raise SourceError(f"中证 top10 缺少 data 对象（{code}）", category="invalid_structure")
+    if "weightList" not in body:
+        raise SourceError(f"中证 top10 缺少 weightList 字段（{code}）", category="invalid_structure")
+    weight_list = body.get("weightList")
+    if weight_list is None or weight_list == []:
+        return None  # 键存在且为 null/[]：数据源明确未覆盖
+    if not isinstance(weight_list, list):
+        raise SourceError(f"中证 top10 weightList 不是数组（{code}）", category="invalid_structure")
+    as_of = _norm_date(body.get("updateDate"))
+    if not as_of:
+        raise SourceError(f"中证 top10 updateDate 无效（{code}）：{body.get('updateDate')!r}", category="invalid_value")
     stocks = []
     for idx, row in enumerate(weight_list[:10]):
+        if not isinstance(row, dict):
+            continue
         weight = _num(row.get("weight"))
         if weight is None:
             weight = _num(row.get("preciseWeight"))
-        if weight is None:
+        if weight is None or weight <= 0:
+            continue
+        stock_code = str(row.get("securityCode") or "").strip()
+        if not re.fullmatch(r"\d{6}", stock_code):
             continue
         try:
             rank = int(str(row.get("rowNum") or (idx + 1)).strip())
@@ -429,16 +575,19 @@ def fetch_csindex_top10(code: str) -> dict | None:
             rank = idx + 1
         stocks.append({
             "rank": rank,
-            "code": str(row.get("securityCode") or "").strip(),
+            "code": stock_code,
             "name": row.get("securityName"),
             "weight_pct": round(weight, 4),
             "industry": row.get("csiTypeL1"),
         })
     if not stocks:
-        return None
-    top10_sum = _num(body.get("top10Sum"))
+        raise SourceError(f"中证 top10 weightList 非空但无有效成分条（{code}）", category="invalid_value")
+    raw_sum = body.get("top10Sum")
+    top10_sum = _num(raw_sum)
+    if raw_sum is not None and (top10_sum is None or top10_sum <= 0):
+        raise SourceError(f"中证 top10 top10Sum 非有限正数（{code}）：{raw_sum!r}", category="invalid_value")
     return {
-        "as_of": _norm_date(body.get("updateDate")),
+        "as_of": as_of,
         "top10_sum_pct": round(top10_sum, 2) if top10_sum is not None else round(sum(s["weight_pct"] for s in stocks), 2),
         "stocks": stocks,
     }
@@ -449,22 +598,45 @@ def fetch_csindex_top10(code: str) -> dict | None:
 # ---------------------------------------------------------------------------
 
 def fetch_danjuan_current() -> dict:
-    """蛋卷估值列表（63 条）：按 6 位代码存当前 PE/PB/股息率/ROE 与蛋卷自身代码（如 SH000300）。"""
+    """蛋卷估值列表（63 条）：按 6 位代码存当前 PE/PB/股息率/ROE 与蛋卷自身代码（如 SH000300）。
+
+    成功判据（REVIEW_FIX_SPEC §4.2）：JSON 对象；result_code 为整数 0；data 为对象；items 为非空数组；
+    至少 1 条能解析出合法 index_code（SH/SZ+6 位）、有效 ts 日期与至少一个有限正数估值字段（pe/pb/yeild）；
+    as_of 非空。items 空数组 → invalid_value；业务码非 0/缺失 → business_code；HTML/限流 → rate_limited/invalid_json。
+    该源返回整体有效的响应；所需代码不在响应中属于覆盖缺口，由 longterm_refresh 记 not_covered。
+    """
     url = "https://danjuanfunds.com/djapi/index_eva/dj"
     data = http_get_json(url, REF_DANJUAN, timeout=15, retries=2)
-    items = ((data.get("data") or {}).get("items")) or []
+    if not isinstance(data, dict):
+        raise SourceError("蛋卷当前估值响应不是 JSON 对象", category="invalid_structure")
+    result_code = data.get("result_code")
+    if isinstance(result_code, bool) or not isinstance(result_code, int) or result_code != 0:
+        raise SourceError(
+            f"蛋卷当前估值业务码异常：result_code={result_code!r} message={data.get('message')!r}",
+            category="business_code",
+        )
+    body = data.get("data")
+    if not isinstance(body, dict):
+        raise SourceError("蛋卷当前估值缺少 data 对象（data 缺失/null/类型不符）", category="invalid_structure")
+    items = body.get("items")
+    if items is None or not isinstance(items, list):
+        raise SourceError("蛋卷当前估值缺少 items 数组（items 缺失/null/类型不符）", category="invalid_structure")
+    if not items:
+        raise SourceError("蛋卷当前估值 items 为空数组（该接口常态返回数十条，视为异常）", category="invalid_value")
     current: dict[str, dict] = {}
     latest_date = None
     for it in items:
+        if not isinstance(it, dict):
+            continue
         full_code = str(it.get("index_code") or "")
         m = re.fullmatch(r"(SH|SZ)(\d{6})", full_code)
         if not m:
             continue
         code = m.group(2)
         as_of = _ms_to_date(it.get("ts"))
-        if as_of and (latest_date is None or as_of > latest_date):
-            latest_date = as_of
-        current[code] = {
+        if not as_of:
+            continue
+        fields = {
             "danjuan_code": full_code,
             "pe": _num(it.get("pe")),
             "pb": _num(it.get("pb")),
@@ -474,27 +646,57 @@ def fetch_danjuan_current() -> dict:
             "pb_percentile": _num(it.get("pb_percentile")),
             "as_of": as_of,
         }
+        # 有效条目：至少一个有限正数估值字段
+        if not any(isinstance(fields[k], float) and fields[k] > 0 for k in ("pe", "pb", "yeild")):
+            continue
+        if latest_date is None or as_of > latest_date:
+            latest_date = as_of
+        current[code] = fields
+    if not current or not latest_date:
+        raise SourceError("蛋卷当前估值 items 非空但无有效条目", category="invalid_value")
     return {"as_of": latest_date, "current": current}
 
 
 def fetch_danjuan_history(kind: str, danjuan_code: str) -> dict | None:
-    """蛋卷 PE / PB 历史（必须 day=all，返回周频点）；无数据返回 None。
+    """蛋卷 PE / PB 历史（必须 day=all，返回周频点）。
 
     kind = "pe" | "pb"；danjuan_code 形如 SH000300 / SZ399006。
+    契约（REVIEW_FIX_SPEC §4.2）：result_code 必须为整数 0（缺失或 300001/200007/999001/600001 等一律 business_code，
+    绝不当无数据）；data 必须为对象；对应键必须存在且非 null（缺失/null → invalid_structure）；
+    键为 [] 才是合法未覆盖返回 None；非空但零有效点 → invalid_value。
     """
     key = "index_eva_pe_growths" if kind == "pe" else "index_eva_pb_growths"
     field = "pe" if kind == "pe" else "pb"
     url = f"https://danjuanfunds.com/djapi/index_eva/{kind}_history/{danjuan_code}?day=all"
     data = http_get_json(url, REF_DANJUAN, timeout=20, retries=2)
-    rows = ((data.get("data") or {}).get(key)) or []
+    if not isinstance(data, dict):
+        raise SourceError(f"蛋卷 {kind} 历史响应不是 JSON 对象（{danjuan_code}）", category="invalid_structure")
+    result_code = data.get("result_code")
+    if isinstance(result_code, bool) or not isinstance(result_code, int) or result_code != 0:
+        raise SourceError(
+            f"蛋卷 {kind} 历史业务码异常（{danjuan_code}）：result_code={result_code!r} message={data.get('message')!r}",
+            category="business_code",
+        )
+    body = data.get("data")
+    if not isinstance(body, dict):
+        raise SourceError(f"蛋卷 {kind} 历史缺少 data 对象（{danjuan_code}）", category="invalid_structure")
+    if key not in body or body.get(key) is None:
+        raise SourceError(f"蛋卷 {kind} 历史缺少 {key} 数组（{danjuan_code}）", category="invalid_structure")
+    rows = body.get(key)
+    if not isinstance(rows, list):
+        raise SourceError(f"蛋卷 {kind} 历史 {key} 不是数组（{danjuan_code}）", category="invalid_structure")
+    if not rows:
+        return None  # result_code=0 且对应数组为 []：数据源明确未覆盖
     points = []
     for row in rows:
+        if not isinstance(row, dict):
+            continue
         d = _ms_to_date(row.get("ts"))
         v = _num(row.get(field))
         if d and v is not None and v > 0:
             points.append([d, v])
     if not points:
-        return None
+        raise SourceError(f"蛋卷 {kind} 历史非空但无有效数据点（{danjuan_code}）", category="invalid_value")
     points.sort(key=lambda p: p[0])
     return {"as_of": points[-1][0], "points": points}
 
@@ -516,21 +718,54 @@ def fetch_treasury(log=None) -> dict:
     """抓取全量中国 10 年期国债收益率（EMM00166466，单位 %），返回 {"as_of","points","pages"}。
 
     任一分页重试后仍失败则整块失败（调用方沿用旧缓存），不返回残缺序列。
+    契约（REVIEW_FIX_SPEC §4.2）：每页 JSON 对象且 success 为 True（或等价成功标志且 result 存在）；
+    result 为对象；pages 为正整数；result.data 为数组；全部分页成功后有效点（有效日期 + 有限数 EMM00166466）
+    非空。success=false / result 缺失 / pages 缺失或非正整数 / data 非数组 / 零有效点均为失败。
     """
+    def parse_page(body, page_no: int) -> tuple[int, list]:
+        """校验单页响应并返回 (pages, rows)；任何结构/业务标志异常都抛 SourceError。"""
+        if not isinstance(body, dict):
+            raise SourceError(f"国债接口第 {page_no} 页响应不是 JSON 对象", category="invalid_structure")
+        result = body.get("result")
+        success = body.get("success")
+        # 成功标志：success is True；或缺失 success 但 result 存在且带等价成功 code（兼容字段差异）
+        success_ok = success is True or (success is None and isinstance(result, dict))
+        if not success_ok:
+            raise SourceError(
+                f"国债接口第 {page_no} 页业务失败：success={success!r} message={body.get('message')!r}",
+                category="business_code",
+            )
+        if not isinstance(result, dict):
+            raise SourceError(f"国债接口第 {page_no} 页缺少 result 对象", category="invalid_structure")
+        pages_value = result.get("pages")
+        if isinstance(pages_value, bool) or not isinstance(pages_value, int) or pages_value <= 0:
+            raise SourceError(f"国债接口第 {page_no} 页 pages 缺失或非正整数：{pages_value!r}", category="invalid_structure")
+        rows_value = result.get("data")
+        if not isinstance(rows_value, list):
+            raise SourceError(f"国债接口第 {page_no} 页 result.data 缺失或不是数组", category="invalid_structure")
+        return pages_value, rows_value
+
     first = _treasury_page(1)
-    result = first.get("result") or {}
-    pages = int(result.get("pages") or 1)
-    rows = list(result.get("data") or [])
+    pages, rows = parse_page(first, 1)
+    rows = list(rows)
     for page in range(2, pages + 1):
         body = _treasury_page(page)
-        rows.extend(((body.get("result") or {}).get("data")) or [])
+        page_pages, page_rows = parse_page(body, page)
+        if page_pages != pages:
+            raise SourceError(
+                f"国债接口分页数不一致：第 1 页 pages={pages}，第 {page} 页 pages={page_pages}",
+                category="invalid_structure",
+            )
+        rows.extend(page_rows)
     points: dict[str, float] = {}
     for row in rows:
+        if not isinstance(row, dict):
+            continue
         d = _norm_date(row.get("SOLAR_DATE"))
         v = _num(row.get("EMM00166466"))
         if d and v is not None:
             points[d] = v
     if not points:
-        raise SourceError("国债收益率接口未返回有效数据")
+        raise SourceError("国债收益率接口未返回有效数据点", category="invalid_value")
     ordered = sorted(points.items())
     return {"as_of": ordered[-1][0], "points": [[d, v] for d, v in ordered], "pages": pages}

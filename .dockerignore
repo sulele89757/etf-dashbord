@@ -7,4 +7,6 @@ data
 deploy/.env
 deploy/up.sh
 deploy/up.ps1
-config
+# 运行期用户配置（自选名单、长期台个人配置）不进镜像；只放行长期台示例模板
+config/*
+!config/funds.example.json

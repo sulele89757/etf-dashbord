@@ -1,5 +1,5 @@
+const { key: carriedKey, line: carriedLine } = window.NTDCarried;
 const API = '/api/longterm';
-const THEME_KEY = 'ntd-theme';
 const DEFAULT_DISCLAIMER = '本页仅基于公开数据做事实监测与用户自设规则提示，不构成投资建议，也不代表任何机构持仓或交易确认。';
 const EXAMPLE_CONFIG = `{
   "version": 1,
@@ -24,7 +24,6 @@ const EXAMPLE_CONFIG = `{
 }`;
 
 const state = {
-  themeMode: 'auto',
   data: null,
   loading: false,
   refreshing: false,
@@ -34,7 +33,9 @@ const state = {
   proxySeries: null,
   toastTimer: null,
   summaryText: '',
-  loadSeq: 0
+  loadSeq: 0,
+  write: { writable: false, policy: '', session: null, password: null },
+  carried: []
 };
 
 function $(id) {
@@ -173,50 +174,15 @@ function hexToRgba(color, alpha) {
 
 /* theme */
 
-const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
-
-function resolveTheme() {
-  return state.themeMode === 'auto' ? (darkQuery.matches ? 'dark' : 'light') : state.themeMode;
-}
-
-function themeLabelText() {
-  if (state.themeMode === 'auto') return '主题：跟随系统';
-  return state.themeMode === 'dark' ? '主题：深色' : '主题：浅色';
-}
-
-function applyTheme() {
-  const resolved = resolveTheme();
-  const changed = document.documentElement.dataset.theme !== resolved;
-  document.documentElement.dataset.theme = resolved;
-  $('themeLabel').textContent = themeLabelText();
-  if (changed) drawProxyChart();
-}
-
 function initTheme() {
-  let stored = null;
-  try {
-    stored = window.localStorage.getItem(THEME_KEY);
-  } catch (e) {
-    stored = null;
-  }
-  if (stored === 'light' || stored === 'dark' || stored === 'auto') state.themeMode = stored;
-  applyTheme();
-  if (darkQuery.addEventListener) {
-    darkQuery.addEventListener('change', () => {
-      if (state.themeMode === 'auto') applyTheme();
-    });
-  }
-}
-
-function cycleTheme() {
-  const order = ['auto', 'light', 'dark'];
-  state.themeMode = order[(order.indexOf(state.themeMode) + 1) % order.length];
-  try {
-    window.localStorage.setItem(THEME_KEY, state.themeMode);
-  } catch (e) {
-    /* storage may be unavailable */
-  }
-  applyTheme();
+  // Same shared controller as the dashboard page: persistence failures fall back to auto/system.
+  NTDTheme.create({
+    labelId: 'themeLabel',
+    toggleId: 'themeToggle',
+    onChange: function () {
+      drawProxyChart();
+    }
+  });
 }
 
 /* charts */
@@ -324,6 +290,8 @@ async function request(url, options = {}, timeoutMs = 30000) {
       const detail = payload && typeof payload.detail === 'string' ? payload.detail : payload && typeof payload.message === 'string' ? payload.message : '';
       const err = new Error(detail || '接口返回 HTTP ' + res.status);
       err.status = res.status;
+      err.code = payload && payload.error && payload.error.code;
+      err.payload = payload;
       throw err;
     }
     if (parseFailed || payload === null) {
@@ -380,11 +348,13 @@ function skeletonMode() {
   setMeta('riskMeta', '加载中…');
   setMeta('flowsMeta', '加载中…');
   setMeta('disciplineMeta', '加载中…');
+  setMeta('judgmentMeta', '加载中…');
   renderSkeleton('holdingsBody', 'holdings');
   renderSkeleton('valuationBody', 'valuation');
   renderSkeleton('riskBody', 'risk');
   renderSkeleton('flowsBody', 'flows');
   renderSkeleton('disciplineBody', 'discipline');
+  renderSkeleton('judgmentBody', 'judgment');
 }
 
 function setLoadingUI() {
@@ -402,7 +372,10 @@ function setLoadingUI() {
   $('topDisclaimer').textContent = DEFAULT_DISCLAIMER;
   $('footerDisclaimer').textContent = DEFAULT_DISCLAIMER;
   $('ltMain').setAttribute('aria-busy', 'true');
+  const old = h('div', { class: 'lt-notice lt-notice-info', id: 'overviewLoadingNotice' }, '正在重新加载数据；保留旧缓存提示与原始时点，以下摘要来自上次读取。');
+  $('topNotices').replaceChildren(old);
   state.proxySeries = null;
+
   disposeCharts();
   skeletonMode();
 }
@@ -410,13 +383,17 @@ function setLoadingUI() {
 function updateRefreshButton() {
   const btn = $('refreshBtn');
   const busy = state.loading || state.refreshing;
-  btn.disabled = busy;
-  btn.textContent = state.refreshing ? '刷新中…' : state.loading ? '加载中…' : '刷新长期数据';
+  btn.disabled = busy || !state.write.writable;
+  btn.textContent = state.refreshing ? '刷新中…' : state.loading ? '加载中…' : state.write.writable ? '刷新长期数据' : '只读';
   btn.setAttribute('aria-busy', state.refreshing ? 'true' : 'false');
 }
 
-async function loadOverview() {
+async function loadOverview(onFailure) {
+  state.overviewFailures = state.overviewFailures || {};
   const seq = ++state.loadSeq;
+  const prevData = state.data;
+  const priorCarried = state.carried;
+  const priorCarriedError = state.carriedError;
   state.loading = true;
   updateRefreshButton();
   $('retryBtn').disabled = true;
@@ -424,10 +401,16 @@ async function loadOverview() {
     setLoadingUI();
   } else {
     $('errorSec').classList.add('hidden');
+    $('sections').classList.add('hidden');
+    $('factSec').classList.add('hidden');
+    $('faqSec').classList.add('hidden');
     $('loadingSec').classList.remove('hidden');
-    $('loadingText').textContent = '正在重新加载数据…';
+    $('loadingText').textContent = '正在重新加载数据；保留旧缓存提示与原始时点…';
+    appendChildren($('topNotices'), [h('div', { class: 'lt-notice lt-notice-info', id: 'overviewLoadingNotice',
+      text: state.carriedError ? '重新加载尚未完成。正在再次加载数据；保留上次成功读取的数据、旧缓存明细与原始时点。' : '正在重新加载数据；保留上次读取的摘要及旧缓存明细。' })]);
     $('ltMain').setAttribute('aria-busy', 'true');
   }
+  let previousOverview = state.overview;
   try {
     const data = await request(API + '/overview', { method: 'GET' }, 30000);
     if (seq !== state.loadSeq) return;
@@ -435,12 +418,32 @@ async function loadOverview() {
       throw new Error('接口返回了无法识别的数据结构');
     }
     state.loading = false;
-    state.data = data;
+    const next = vm.stateForRender(data, seq);
     renderAll(data);
+    if (seq !== state.loadSeq || vm.pending?.seq === seq) { vm.abort(seq); return; }
+    Object.assign(state, next);
+    updateRefreshButton();
   } catch (err) {
     if (seq !== state.loadSeq) return;
+    if (vm.pending && vm.pending.seq === seq) vm.abort(seq);
+    else state.data = prevData;
+    state.overview = previousOverview;
+    state.carried = priorCarried;
+    state.carriedError = priorCarriedError;
     state.loading = false;
-    showError(err);
+    state.overviewRetryPending = false;
+    state.carriedError = err;
+    state.failedSeq = seq;
+    if (onFailure) {
+      try { onFailure(err); }
+      catch {
+        try { showError(err); }
+        catch { showToast('错误信息显示失败：' + (err.message || '未知错误') + '。已保留上次成功读取的数据。', 'error', 9000); }
+      }
+    } else {
+      try { showError(err); }
+      catch { showToast('错误信息显示失败：' + (err.message || '未知错误') + '。已保留上次成功读取的数据。', 'error', 9000); }
+    }
   } finally {
     if (seq === state.loadSeq) {
       updateRefreshButton();
@@ -450,7 +453,7 @@ async function loadOverview() {
   }
 }
 
-function showError(err) {
+function showError(err, fromRefresh = false, reloadHint = '加载失败，当前显示上次成功获取的数据') {
   const prev = state.data;
   const is422 = err && err.status === 422;
   const timeout = err && err.timeout;
@@ -461,13 +464,13 @@ function showError(err) {
   setStateBadge(is422 ? '配置校验失败' : timeout ? '请求超时' : '加载失败', 'error');
   $('errorTitle').textContent = is422 ? '配置校验失败' : timeout ? '请求超时' : '加载失败';
   $('errorMsg').textContent = err && err.message ? err.message : '未知错误';
-  if (prev) {
+  if (prev && !fromRefresh) {
     $('asOfBadge').textContent = '数据截至 ' + (prev.as_of || '—');
     $('sections').classList.toggle('hidden', prev.state !== 'ready');
     $('factSec').classList.toggle('hidden', prev.state !== 'ready');
     $('emptySec').classList.add('hidden');
     $('faqSec').classList.toggle('hidden', prev.state !== 'ready');
-    $('errorHint').textContent = '加载失败，当前显示上次成功获取的数据（数据截至 ' + (prev.as_of || '—') + '），可能不是最新。可点击重试重新加载。';
+    $('errorHint').textContent = reloadHint + '（数据截至 ' + (prev.as_of || '—') + '），可能不是最新。可点击重试重新加载。';
   } else {
     $('asOfBadge').textContent = '数据截至 —';
     $('sections').classList.add('hidden');
@@ -510,50 +513,101 @@ function hideToast() {
   $('toast').classList.add('hidden');
 }
 
+function beginReload(onFailure) {
+  if (pendingWrite.action || sessionPromise || state.loading || state.refreshing ||
+      (fundEditor.open && !$('fundEditDrawer').classList.contains('hidden'))) return false;
+  return loadOverview(onFailure);
+}
+
 async function startRefresh() {
-  if (state.refreshing || state.loading) return;
+  if (state.refreshing === true || state.loading === true || pendingWrite.action || sessionPromise) return;
+  if (state.write.writable !== true) return;
+  pendingWrite.action = 'refresh';
+  if (await ensureWriteSession(true) !== true) return;
+  if (pendingWrite.action !== 'refresh') return;
+  pendingWrite.action = null; pendingWrite.auth = false;
+  closeWriteAuth();
+  const ticket = ++pendingWrite.ticket;
   state.refreshing = true;
   updateRefreshButton();
   showToast('正在刷新长期持有数据（基金元数据 / 估值 / 成分 / 持仓）…', 'info', 0);
   try {
-    const res = await request(API + '/refresh', { method: 'POST' }, 15000);
-    if (res && res.ok === false) throw new Error(res.message || '刷新任务启动失败');
-    if (res && res.message) showToast(res.message, 'info', 0);
+    const res = await request(API + '/refresh', { method: 'POST', headers: writeHeaders() }, 15000);
+    if (pendingWrite.ticket !== ticket || state.refreshing !== true) return;
+    if (!res || res.started === false) {
+      if (res && typeof res.status_url === 'string') { state.refreshStartedAt = Date.now(); state.pollUrl = res.status_url; pollRefresh(); return; }
+      if (res && res.ok === true) { showToast(res.message || '已有刷新任务在运行', 'info', 6000); }
+      state.refreshing = false; updateRefreshButton();
+      return;
+    }
+    if (res.message) showToast(res.message, 'info', 0);
     state.refreshStartedAt = Date.now();
+    state.pollUrl = typeof res.status_url === 'string' ? res.status_url : '';
     pollRefresh();
   } catch (err) {
+    if (pendingWrite.ticket !== ticket) return;
     state.refreshing = false;
     updateRefreshButton();
-    showToast('刷新任务启动失败：' + (err && err.message ? err.message : '未知错误'), 'error', 9000);
+    if (err.status === 401 || err.status === 403) {
+      pendingWrite.action = 'refresh';
+      writeModeUnavailable();
+    } else showToast('刷新任务启动失败：' + (err && err.message ? err.message : '未知错误'), 'error', 9000);
   }
 }
 
 async function pollRefresh() {
   if (!state.refreshing) return;
+  if (!Number.isFinite(state.refreshStartedAt) || Date.now() - state.refreshStartedAt < 0) {
+    state.refreshStartedAt = Date.now();
+  }
   if (Date.now() - state.refreshStartedAt > 180000) {
     state.refreshing = false;
     updateRefreshButton();
     showToast('刷新已超过 180 秒，可能仍在进行；请稍后重新加载本页查看结果。', 'error', 9000);
     return;
   }
+  let st;
   try {
-    const st = await request(API + '/refresh/status', { method: 'GET' }, 15000);
-    if (st && st.running) {
-      state.pollTimer = setTimeout(pollRefresh, 2000);
-      return;
-    }
-    state.refreshing = false;
-    updateRefreshButton();
-    if (st && st.ok) {
-      showToast('刷新完成：' + (st.message || '长期数据缓存已更新'), 'ok', 6000);
-      await loadOverview();
-    } else {
-      showToast('刷新失败：' + (st && st.message ? st.message : '未知原因') + '（旧缓存与当前页面数据保留）', 'error', 9000);
-    }
+    st = await request(state.pollUrl || API + '/refresh/status', { method: 'GET' }, 15000);
   } catch (err) {
-    state.refreshing = false;
-    updateRefreshButton();
-    showToast('无法获取刷新状态：' + (err && err.message ? err.message : '未知错误') + '，请稍后重试。', 'error', 9000);
+    try {
+      state.refreshing = false;
+      updateRefreshButton();
+      showToast('无法获取刷新状态：' + (err && err.message ? err.message : '未知错误') + '，请稍后重试。', 'error', 9000);
+    } catch {
+      $('toast').textContent = '无法获取刷新状态：' + (err && err.message ? err.message : '未知错误') + '，请稍后重试。';
+    }
+    return;
+  }
+  if (st && st.running) {
+    state.pollTimer = setTimeout(pollRefresh, 2000);
+    return;
+  }
+  clearTimeout(state.pollTimer);
+  state.pollTimer = null;
+  state.refreshing = false;
+  state.pollUrl = '';
+  updateRefreshButton();
+  const ok = Boolean(st && st.ok);
+  const partial = Boolean(st && st.ok === false && st.partial === true && st.cache_written === true);
+  if (ok || partial) {
+    if (partial) state.carried = [];
+    const baseMessage = ok ? '刷新完成：' + (st.message || '长期数据缓存已更新')
+      : '部分源失败，新缓存已写入，旧缓存或缺口已标注：' + (st.message || ('失败 ' + (st.errors_count || 0) + ' 项'));
+    const callback = (err) => showError(err, false, ok
+      ? '数据已刷新，但本页重新加载失败，仍显示上次成功读取的数据'
+      : '部分源失败，新缓存已保存；本页重新加载失败，仍显示上次成功读取的数据');
+    if (beginReload(callback)) {
+      showToast(baseMessage + (partial ? '。正在重新加载本页以显示沿用旧缓存的明细。' : ''), ok ? 'ok' : 'error', ok ? 6000 : 12000);
+    } else if (pendingWrite.action || sessionPromise || state.loading || state.refreshing ||
+      (fundEditor.open && !$('fundEditDrawer').classList.contains('hidden'))) {
+      showToast(baseMessage + '。当前未自动重新加载本页，旧读数仍保留；关闭编辑或等待正在进行的加载后点击重试即可读取新数据。', ok ? 'ok' : 'error', ok ? 9000 : 14000);
+    } else {
+      showToast(baseMessage + (partial ? '。新缓存已保存，当前未自动重新加载，旧读数仍保留。' : ''), ok ? 'ok' : 'error', 9000);
+    }
+  } else {
+    const failText = st && st.message ? st.message : '未知原因';
+    showToast((failText.indexOf('刷新失败') === 0 ? failText : '刷新失败：' + failText) + '（旧缓存与当前页面数据保留）', 'error', 9000);
   }
 }
 
@@ -569,19 +623,76 @@ function renderFooterSources(data) {
   $('footerSources').replaceChildren(...items);
 }
 
+const vm = {
+  pending: null,
+  stateForRender(data, seq) {
+    const prior = Object.fromEntries(Object.keys(state).map((key) => [key, state[key]]));
+    const cached = data.meta && data.meta.market_cache;
+    const carried = !cached || !Array.isArray(cached.carried) ? [] :
+      (state.carried.length ? cached.carried.filter((item) => item && typeof item === 'object') : []);
+    if (state.carried.length) {
+      const lines = new Set(carried.map(carriedLine));
+      for (const item of state.carried) if (!lines.has(carriedLine(item))) { carried.push(item); lines.add(carriedLine(item)); }
+    }
+    const snapshot = { ...state, data, carried, carriedError: null,
+      overviewRetryPending: Boolean(state.carriedError) && seq === state.loadSeq };
+    snapshot.sectionsHidden = $('sections').classList.contains('hidden');
+    for (const id of ['errorSec', 'loadingSec', 'factSec', 'faqSec']) snapshot['hidden ' + id] = $(id).classList.contains('hidden');
+    state.overviewFailures[seq] = { open: snapshot, saved: {} };
+    vm.pending = { seq, prior, open: snapshot };
+    if (state.loading) {
+      state.data = data;
+      state.carried = carried;
+      state.carriedError = null;
+      state.overviewRetryPending = snapshot.overviewRetryPending;
+    }
+    return {};
+  },
+  finish(seq) {
+    if (seq !== state.loadSeq || !state.overviewFailures[seq]) return;
+    const snapshot = state.overviewFailures[seq].open;
+    for (const key of Object.keys(snapshot)) if (key !== 'data' && key !== 'carried') state[key] = snapshot[key];
+    state.data = snapshot.data;
+    state.carried = snapshot.carried;
+    state.carriedError = null;
+    if (vm.pending && vm.pending.seq === seq) vm.pending = null;
+    $('sections').classList.toggle('hidden', snapshot.sectionsHidden);
+    for (const id of ['errorSec', 'loadingSec', 'factSec', 'faqSec']) {
+      if (snapshot['hidden ' + id] !== undefined) $(id).classList.toggle('hidden', snapshot['hidden ' + id]);
+    }
+  },
+  abort(seq) {
+    if (vm.pending && vm.pending.seq === seq) {
+      const { prior, open } = vm.pending;
+      const saved = state.overviewFailures[seq]?.saved || {};
+      for (const key of Object.keys(open)) {
+        if (state[key] !== open[key]) saved[key] = state[key];
+        state[key] = prior[key];
+      }
+      vm.pending = null;
+    }
+    delete state.overviewFailures[seq];
+  },
+  saved(data) { return state.overviewFailures[state.loadSeq]?.saved || data; }
+};
+
 function renderAll(data) {
+  const view = vm.saved(data);
+  const saved = vm.pending && vm.pending.seq === state.loadSeq ? vm.pending.saved : null;
   disposeCharts();
   state.proxySeries = null;
+  if (saved && saved.proxySeries !== undefined) state.proxySeries = saved.proxySeries;
   $('loadingSec').classList.add('hidden');
   $('errorSec').classList.add('hidden');
   $('ltMain').setAttribute('aria-busy', 'false');
   const disclaimer = typeof data.disclaimer === 'string' && data.disclaimer ? data.disclaimer : DEFAULT_DISCLAIMER;
   $('topDisclaimer').textContent = disclaimer;
   $('footerDisclaimer').textContent = disclaimer;
-  $('asOfBadge').textContent = '数据截至 ' + (data.as_of || '—');
+  $('asOfBadge').textContent = '数据截至 ' + (view.as_of || '—');
   renderFooterSources(data);
   if (data.state === 'empty_config' || !Array.isArray(data.funds) || data.funds.length === 0) {
     renderEmpty(data);
+    vm.finish(state.loadSeq);
     return;
   }
   $('emptySec').classList.add('hidden');
@@ -590,33 +701,61 @@ function renderAll(data) {
   $('factSec').classList.remove('hidden');
   $('sections').classList.remove('hidden');
   renderNotices(data);
+  if (saved) {
+    if (saved.proxyChart) state.proxyChart = saved.proxyChart;
+    if (saved.proxySeries !== undefined) state.proxySeries = saved.proxySeries;
+  }
   renderFacts(data);
   renderHoldings(data);
   renderValuation(data);
   renderRisk(data);
   renderFlows(data);
   renderDiscipline(data);
+  renderJudgment(data);
+  vm.finish(state.loadSeq);
 }
 
 function renderEmpty(data) {
+  const view = vm.saved(data);
   setStateBadge('空配置', 'idle');
   state.proxySeries = null;
+  if (saved && saved.proxySeries !== undefined) state.proxySeries = saved.proxySeries;
   disposeCharts();
   $('sections').classList.add('hidden');
   $('factSec').classList.add('hidden');
   $('faqSec').classList.add('hidden');
   $('topNotices').replaceChildren();
-  const msgs = warningList(data.warnings);
+  const msgs = warningList(view.warnings || []);
   $('emptyMsg').textContent = msgs.join(' ');
   $('emptyExample').textContent = EXAMPLE_CONFIG;
   $('emptySec').classList.remove('hidden');
 }
 
+function noticeLine(w) {
+  if (w && w.code === 'CACHE_CARRIED') {
+    return '部分数据源刷新未完成，当前仍在使用旧缓存；这些读数不代表本次刷新成功，原始时点保留。';
+  }
+  if (w && w.code === 'CACHE_CONFIG_MISMATCH') {
+    return '可确认配置已变，缓存指纹不匹配，未确认新值已入库；既有或缺失读数请刷新后核对。';
+  }
+  return warningText(w);
+}
+
+function showCachedError(err, stale = true) {
+  const text = (stale
+    ? '重新加载失败：' + (err && err.message ? err.message : '未知错误') + '。以下显示已有读数；旧缓存明细与原始时点保留，不表示本次刷新成功。请核对上方错误，不要据此认定数据已更新。'
+    : '本页检测到可用数据（数据截至 ' + (state.data.as_of || '—') + '），但随后重新加载没有成功：'
+      + (err && err.message ? err.message : '未知错误') + '。以下仍是上次成功读取的数据；旧缓存明细与原始时点保留，不表示本次刷新成功。请核对上方错误，不要据此认定数据已更新。');
+  if ($('overviewErrorNotice')) $('overviewErrorNotice').textContent = text;
+  appendChildren($('topNotices'), $('overviewErrorNotice') ? [] : [h('div', { class: 'lt-notice lt-notice-error role', role: 'alert', id: 'overviewErrorNotice' }, text)]);
+}
+
 function renderNotices(data) {
   const items = [];
+  state.carried = data.meta && data.meta.market_cache && Array.isArray(data.meta.market_cache.carried) ? data.meta.market_cache.carried.filter((x) => x && typeof x === 'object') : [];
   const skipInfo = new Set(['ETF_PROXY_CALIBER', 'ETF_PROXY_SAMPLE_SHORT']);
   for (const w of Array.isArray(data.warnings) ? data.warnings : []) {
-    const text = warningText(w);
+    const text = noticeLine(w);
     if (!text) continue;
     const level = w && w.level === 'error' ? 'error' : w && w.level === 'warn' ? 'warn' : 'info';
     if (w && w.scope && String(w.scope).indexOf('fund:') === 0) continue;
@@ -629,6 +768,22 @@ function renderNotices(data) {
       )
     );
   }
+  const carried = state.carried.slice();
+  if (carried.length) {
+    items.push(
+      h('div', { class: 'lt-notice lt-notice-warn lt-carried', role: 'note' },
+        h('span', { class: 'lt-notice-ico', 'aria-hidden': 'true' }, '!'),
+        h('div', null,
+          h('span', { class: 'lt-notice-code' }, '沿用旧缓存明细'),
+          '以下读数在使用旧缓存，原始时点保留；沿用不等于本次刷新成功：',
+          h('ul', { class: 'lt-carried-list' }, carried.map((c) => h('li', null, carriedLine(c))))
+        )
+      )
+    );
+  }
+  const view = state.overviewFailures[state.loadSeq]?.saved;
+  const resolved = state.carriedError && !view && state.data !== data ? state.data : (view || data);
+  if (state.carriedError && (resolved.as_of !== state.failedAsOf || view)) showCachedError(state.carriedError, resolved.as_of === state.failedAsOf);
   $('topNotices').replaceChildren(...items);
 }
 
@@ -888,7 +1043,7 @@ function buildExposure(exp, proxyInfo) {
         h('div', { class: 'lt-conc' }, h('div', { class: 'lt-conc-k' }, '有效指数数'), h('div', { class: 'lt-conc-v' }, isNum(c.effective_n) ? c.effective_n.toFixed(2) : '—'), h('div', { class: 'lt-conc-s' }, '1 ÷ HHI')),
         h('div', { class: 'lt-conc' }, h('div', { class: 'lt-conc-k' }, '第一大指数'), h('div', { class: 'lt-conc-v' }, isNum(c.top1_index_pct) ? c.top1_index_pct.toFixed(1) + '%' : '—'), h('div', { class: 'lt-conc-s' }, top3[0] || '—')),
         h('div', { class: 'lt-conc' }, h('div', { class: 'lt-conc-k' }, '前三大指数'), h('div', { class: 'lt-conc-v' }, isNum(c.top3_index_pct) ? c.top3_index_pct.toFixed(1) + '%' : '—'), h('div', { class: 'lt-conc-s' }, top3.length ? top3.join('、') : '—')),
-        h('div', { class: 'lt-conc' }, h('div', { class: 'lt-conc-k' }, '基金层 HHI'), h('div', { class: 'lt-conc-v' }, isNum(c.fund_hhi) ? c.fund_hhi.toFixed(3) : '—'), h('div', { class: 'lt-conc-s' }, 'Σ 基金权重²（含未识别）'))
+    h('div', { class: 'lt-conc' }, h('div', { class: 'lt-conc-k' }, '基金层 HHI（配置权重，含全部基金）'), h('div', { class: 'lt-conc-v' }, isNum(c.fund_hhi) ? c.fund_hhi.toFixed(3) : '—'), h('div', { class: 'lt-conc-s' }, 'Σ 配置权重²；未纳入基金也参与'))
       ),
       partial
         ? h('div', { class: 'lt-inline-warn' }, '集中度按已解析指数归一计算，覆盖率 ' + (isNum(c.coverage_pct) ? c.coverage_pct.toFixed(1) : isNum(exp.resolved_weight_pct) ? exp.resolved_weight_pct.toFixed(1) : '—') + '%，为部分覆盖（partial），不代表完整组合。')
@@ -1365,6 +1520,7 @@ function buildProxy(risk, proxyHint) {
 function renderRisk(data) {
   const risk = data.risk;
   state.proxySeries = null;
+  if (saved && saved.proxySeries !== undefined) state.proxySeries = saved.proxySeries;
   disposeCharts();
   const rw = (data.meta && data.meta.risk_window) || {};
   const metaParts = [];
@@ -1574,6 +1730,101 @@ function buildStyleStrength(ss) {
   );
 }
 
+function presentationForFlows(flows) {
+  const p = flowPresentation(flows);
+  if (!p) return null;
+  if (!Array.isArray(p.reasons)) p.reasons = [];
+  if (!p.reasons.length) {
+    const role = p.summary_key === 'proxy_only_unknown' ? 'proxy_only_unknown' : p.primary;
+    p.reasons.push('判定依据：配置角色 ' + p.basis + '；主要可读参考 ' + role + '；代理角色 ' + p.proxy_role + '；直接角色 ' + p.direct_role + '；' + ((p.reason_codes || []).join('、') || '无原因代码') + '。');
+  }
+  return p;
+}
+
+function flowPresentation(flows) {
+  let p = flows && flows.presentation;
+  if (!p || typeof p !== 'object' || !['etf_proxy', 'direct', 'mixed', 'none'].includes(p.primary)) return null;
+  if (p.primary === 'etf_proxy' && p.proxy_role === 'supplementary' && p.direct_role === 'unavailable' && p.summary_key === 'proxy_only_unknown') p = { ...p, primary: 'unknown', basis: 'unknown' };
+  return p;
+}
+
+function summarizeDirectCoverage(flows) {
+  const cov = flows.coverage || {};
+  const missing = Array.isArray(cov.missing) ? cov.missing : [];
+  const outside = Array.isArray(cov.not_in_direct_scope) ? cov.not_in_direct_scope : [];
+  if (typeof cov.message === 'string' && cov.message) return cov.message;
+  if (!isNum(cov.configured) || !isNum(cov.covered)) return '直接口径覆盖字段未返回。';
+  let text = '配置基金已覆盖 ' + cov.covered + '/' + cov.configured + ' 只';
+  if (cov.covered < cov.configured) text += '；未覆盖 ' + (cov.configured - cov.covered) + ' 只中，' + missing.length + ' 只为可纳入指数映射但缺份额，' + outside.length + ' 只不在直接资金口径';
+  if (isNum(cov.eligible)) text += '；直接资金口径适用基金 ' + cov.eligible + '/' + cov.configured + ' 只';
+  return text;
+}
+
+function summarizeFlow(section, ephemeral, label, presentation) {
+  const sample = section.sample || {};
+  const cum = section.cumulative || {};
+  const lines = [];
+  const roles = { proxy: presentation && presentation.proxy_role, direct: presentation && presentation.direct_role };
+  const fi = (ephemeral ? '代理 ETF 只数' : '配置基金只数');
+  const role = ephemeral ? roles.proxy : roles.direct;
+  const isMajor = role === 'primary' || role === 'mixed_reference' || (ephemeral && role === 'primary');
+  const basisText = ephemeral
+    ? (isMajor ? '主要可读参考，非真实申赎' : role === 'supplementary' ? '代理参考，未确认场外配置' : '代理口径暂无可用读数')
+    : (isMajor ? '场内直接读数或场外配置的主参考' : '直接口径独立列示，不保证场外整体');
+  let intro = '【' + basisText + '】' + presentationTemplate(presentation);
+  if (presentation && presentation.summary_key === 'no_flow_data' && ((ephemeral && role !== 'unavailable') || (!ephemeral && role !== 'unavailable'))) intro += ' 暂无可展示的场内代理数据：' + (presentation.reason || '原因未返回') + '。';
+  if (ephemeral && presentation && presentation.primary === 'etf_proxy' && role === 'supplementary' && presentation.summary_key !== 'proxy_only_unknown') intro += ' 暂无可展示的场内代理数据；当前仅为单指数独立参考。';
+  const rawBasis = presentation && Array.isArray(presentation.reasons) && presentation.reasons.length ? '（依据：' + presentation.reasons.join('；').replace(/。$/,'') + '）' : '';
+  lines.push(label + (label.endsWith('：') ? '' : '：') + intro + rawBasis + '。');
+  const coverage = flowsIsReadable(section, ephemeral) ? (section.coverage && (section.coverage.covered ?? section.coverage.with_share_series)) : null;
+  lines.push('覆盖 ' + (isNum(coverage) ? coverage + '/' + (section.coverage.configured ?? section.coverage.total ?? '—') + ' 只' : '暂无可用完整读数') + '；份额样本 ' + (sample.start || '—') + ' 至 ' + (sample.end || '—') + '；总快照数 ' + (sample.snapshot_dates ?? '未返回') + ' 个；有效完整单日 ' + (sample.valid_single_day_days ?? '未返回') + ' 个；20 日累计需 ' + (sample.required_for_20d ?? 20) + ' 个完整单日；快照数与有效单日分开计数。');
+  for (const key of ['5d', '20d']) {
+    const c = cum[key];
+    if (!c) { lines.push(key + ' 累计字段未返回，无合计。'); continue; }
+    if (c.status === 'ok' && isNum(c.net_flow_yi)) lines.push(key + ' 累计净申赎估算 ' + fSignedYi(c.net_flow_yi) + ' 亿元（' + (c.window_start || '—') + ' 至 ' + (c.window_end || '—') + '）；完整日 ' + (c.covered_days ?? '—') + '/' + (c.required_days ?? '—') + '。');
+    else if (c.status === 'insufficient_history' && isNum(c.covered_days) && isNum(c.required_days)) lines.push(key + ' 累计样本不足 ' + c.covered_days + '/' + c.required_days + '，无合计；不用已有日数代替。');
+    else lines.push(key + ' 累计：' + flowReason(c.status, '无有效完整单日') + (isNum(c.covered_days) && isNum(c.required_days) ? '（' + c.covered_days + '/' + c.required_days + ' 日）' : '') + '，无合计。');
+  }
+  const st = section.net_subscription_streak;
+  lines.push('连续净申购：' + (st && st.status === 'ok' && isNum(st.days) ? st.days > 0 ? st.days + ' 天（' + (st.from_date || '—') + ' 至 ' + (st.to_date || '—') + '）；完整日合计 ' + (cum['5d'] && cum['5d'].status === 'ok' ? '在最近 5 日齐全' : '需累计分母齐全，未齐全不代表合计') : '最新完整单日未出现连续净申购' : flowReason(st && st.status, '暂无数据')));
+  const b = section.breadth;
+  lines.push('最新完整单日净申购广度：' + (b && b.status === 'ok' && isNum(b.breadth_pct) ? (b.net_subscribe_funds ?? '—') + '/' + b.valid_funds + '（' + (ephemeral ? '有效代理 ETF' : '有效估算的基金') + '；' + b.breadth_pct.toFixed(1) + '%）' : flowReason(b && b.status, '暂无数据')) + '。');
+  return lines.join('\n');
+}
+
+function flowsIsReadable(section, ephemeral) {
+  if (!section || typeof section !== 'object' || section.status === 'unavailable' || Array.isArray(section.daily) === false) return '';
+  const calendar = section.daily.filter((d) => d && isNum(d.span_days) && d.span_days === 1);
+  return calendar.length > 0 && calendar.every((d) => d.status === 'ok' && d.complete === true && d.trusted === true && isNum(d.net_flow_yi));
+}
+
+function policySummary(data) {
+  const cfg = data.config || {};
+  const policy = cfg.policy && typeof cfg.policy === 'object' ? cfg.policy : {};
+  const directConfigured = isNum(policy.deviation_pp) || isNum(policy.drawdown_review_pct)
+    || (Array.isArray(policy.targets) ? policy.targets.length > 0 : policy.targets && Object.keys(policy.targets).length > 0);
+  const jt = data.judgment && data.judgment.thresholds && typeof data.judgment.thresholds === 'object' ? data.judgment.thresholds : {};
+  const thresholds = ['valuation_low_pct', 'valuation_high_pct', 'duplicate_exposure_review_pct', 'top1_review_pct', 'top3_review_pct'].map((k) => jt[k]);
+  const custom = thresholds.some((t) => t && t.source === 'policy');
+  const defaults = thresholds.some((t) => t && t.source === 'default');
+  const rules = Array.isArray(data.discipline) ? data.discipline : [];
+  const hit = rules.filter((r) => r && r.status === 'triggered').length;
+  const evaluated = rules.filter((r) => r && ['ok', 'triggered'].includes(r.status)).length;
+  let text = '六、规则状态：';
+  if (directConfigured) {
+    text += '自设目标或直接纪律项：' + [isNum(policy.deviation_pp) ? '偏离容忍度 ' + fixed(policy.deviation_pp, 1) + ' pp' : null,
+      isNum(policy.drawdown_review_pct) ? '回撤复核 ' + fixed(policy.drawdown_review_pct, 1) + '%' : null,
+      Array.isArray(policy.targets) && policy.targets.length ? '目标 ' + policy.targets.map((t) => (t.index || t.key) + ' ' + judgePct(t.target_weight_pct)).join('、') : null
+    ].filter(Boolean).join('、') + '；仅对照展示这些字段和规则状态；其他项未设置不补默认。';
+  } else if (custom) text += '已设置判断阈值；未设置再平衡目标或偏离容忍度等原字段证实未设的直接纪律项。';
+  else if (defaults) text += '尚未设置自设偏离/回撤复核阈值或目标，判断模块采用默认阈值并明确标注；默认阈值不是自设规则。';
+  else if (policy.configured === false && (thresholds.length === 0 || thresholds.every((t) => t && isNum(t.value) && t.source === 'default'))) text += '未配置自设规则；判断模块采用默认阈值并明确标注。';
+  else text += '规则或量化阈值未返回，暂不能判断缺省状态；缺失阈值不按有效条件代入。';
+  if (rules.length) text += ' 直接纪律项命中条件 ' + hit + ' 项，已评估 ' + evaluated + '／' + rules.length + ' 项；命中只表示条件成立。';
+  else text += ' 暂无直接纪律读数；托底或位置观察阈值缺失时相应状态为未评估或不可判定，不能标为已判定。';
+  return text;
+}
+
 function buildSummaryText(data) {
   const lines = [];
   const funds = Array.isArray(data.funds) ? data.funds : [];
@@ -1642,86 +1893,26 @@ function buildSummaryText(data) {
     }
     lines.push('四、回撤与位置：' + bits.join('；') + '。');
   }
-  const flows = data.flows;
-  if (flows && typeof flows === 'object') {
-    const sample = flows.sample || {};
-    let styleTail = '';
+  if (data.flows && typeof data.flows === 'object') {
+    const flows = data.flows;
+    const presentation = flowPresentation(flows);
+    const ep = flows.etf_proxy && typeof flows.etf_proxy === 'object' ? flows.etf_proxy : null;
+    let l5 = '五、阶段资金面（周度参考）：' + presentationTemplate(presentation) + '\n';
+    l5 += '显示单位：亿元。按口径独立列示，金额不相加。\n';
+    l5 += summarizeFlow(flows, false, '直接口径（配置基金）', presentation) + '\n' + summarizeDirectCoverage(flows) + '。\n';
+    l5 += ep ? summarizeFlow(ep, true, '场内 ETF 指数代理口径（非真实申赎）', presentation) : '场内 ETF 指数代理：未返回，不补数。';
+    l5 += '\n';
     const ss = flows.style_strength;
     if (ss && Array.isArray(ss.groups)) {
       const ranked = ss.groups.filter((g) => isNum(g.rank_20d) && isNum(g.relative_20d_pp)).sort((a, b) => a.rank_20d - b.rank_20d);
-      if (ranked.length) styleTail = '20 日风格相对强弱（价格口径，相对 ' + ((ss.benchmark && ss.benchmark.index_name) || '上证综指') + '）：' + ranked.map((g) => g.style + ' ' + fSignedPp(g.relative_20d_pp)).join('、') + '；';
+      if (ranked.length) l5 += '20 日风格相对强弱（收盘价，非资金流；相对 ' + ((ss.benchmark && ss.benchmark.index_name) || '上证综指') + '）：' + ranked.map((g) => g.style + ' ' + fSignedPp(g.relative_20d_pp)).join('、') + '。\n';
     }
-    const summarizeFlowCum = (cum, prefix) => {
-      const c5 = cum && cum['5d'];
-      const c20 = cum && cum['20d'];
-      let t = '';
-      if (c5 && c5.status === 'ok' && isNum(c5.net_flow_yi)) t += prefix + '5 日累计净申赎估算 ' + fSignedYi(c5.net_flow_yi) + '（' + (c5.window_start || '—') + ' 至 ' + (c5.window_end || '—') + '）；';
-      else t += prefix + '5 日累计：' + flowReason(c5 && c5.status, '暂无数据') + (c5 && isNum(c5.covered_days) && isNum(c5.required_days) ? '（' + c5.covered_days + '/' + c5.required_days + ' 日）' : '') + '；';
-      if (c20 && c20.status === 'ok' && isNum(c20.net_flow_yi)) t += prefix + '20 日累计 ' + fSignedYi(c20.net_flow_yi) + '；';
-      else t += prefix + '20 日累计：' + flowReason(c20 && c20.status, '暂无数据') + (c20 && isNum(c20.covered_days) && isNum(c20.required_days) ? '（' + c20.covered_days + '/' + c20.required_days + ' 个单日）' : '') + '，不以已有天数合计代替；';
-      return t;
-    };
-    let l5 = '五、阶段资金面（周度参考）：';
-    const ep = flows.etf_proxy && typeof flows.etf_proxy === 'object' ? flows.etf_proxy : null;
-    if (ep) {
-      const eps = ep.sample || {};
-      const epc = ep.coverage || {};
-      l5 += '【场内 ETF 指数代理口径，非场外基金真实申赎、非你的账户收益】';
-      if (ep.status === 'unavailable') {
-        l5 += '暂无场内 ETF 指数代理数据（status=unavailable）；';
-      } else {
-        l5 += 'status=' + (ep.status || '—') + '，代理 ETF ' + (ep.etf_count ?? '—') + ' 只，覆盖指数 ' + (epc.indices_ok ?? '—') + '/' + (epc.tracked_indices ?? '—') + '；';
-        l5 += summarizeFlowCum(ep.cumulative, '代理口径');
-        const pst = ep.net_subscription_streak;
-        if (pst && pst.status === 'ok' && isNum(pst.days)) l5 += pst.days > 0 ? '代理口径连续净申购 ' + pst.days + ' 天（' + (pst.from_date || '—') + ' 至 ' + (pst.to_date || '—') + '）；' : '代理口径最新完整单日未出现连续净申购（' + (pst.to_date || '—') + '）；';
-        else l5 += '代理口径连续净申购：' + flowReason(pst && pst.status, '暂无数据') + '；';
-        const pb = ep.breadth;
-        if (pb && pb.status === 'ok' && isNum(pb.breadth_pct)) {
-          l5 += '代理口径净申购广度 ' + (pb.net_subscribe_funds ?? '—') + '/' + (pb.valid_funds ?? '—') + '（' + pb.breadth_pct.toFixed(1) + '%）';
-          if (isNum(pb.net_subscribe_indices) && isNum(pb.valid_indices)) l5 += '、指数层面 ' + pb.net_subscribe_indices + '/' + pb.valid_indices;
-          l5 += '；';
-        } else {
-          l5 += '代理口径净申购广度：' + flowReason(pb && pb.status, '暂无数据') + '；';
-        }
-        const ptp = ep.topup;
-        if (ptp) l5 += '代理口径托底日观察 ' + (isNum(ptp.sample_count) ? ptp.sample_count : 0) + ' 天（阈值 ' + (isNum(ptp.threshold_yi) ? ptp.threshold_yi.toFixed(2) : '—') + ' 亿元，仅观察标签、不构成机构行为确认）；';
-        l5 += '代理样本 ' + (eps.start || '—') + ' 至 ' + (eps.end || '—') + '（' + (eps.snapshot_dates ?? '—') + ' 个快照日、' + (eps.valid_single_day_days ?? '—') + ' 个有效单日区间' + (eps.short_sample ? '，短样本' : '') + '）；';
-      }
-      const cov = flows.coverage || {};
-      const missing = Array.isArray(cov.missing) ? cov.missing : [];
-      l5 += '【直接口径（配置基金，次级对照）】份额覆盖 ' + (cov.with_share_series ?? '—') + '/' + (cov.configured ?? '—') + ' 只' + (missing.length ? '，缺 ' + missing.length + ' 只（' + missing.join('、') + '）' : '') + '；';
-      l5 += summarizeFlowCum(flows.cumulative, '直接口径');
-      l5 += '直接口径合计不完整时不显示数值，不以 0 代替；';
-    } else {
-      l5 += '份额样本 ' + (sample.start || '—') + ' 至 ' + (sample.end || '—') + '，' + (sample.snapshot_dates ?? '—') + ' 个快照日、' + (sample.valid_single_day_days ?? '—') + ' 个相邻单日区间';
-      if (sample.short_sample) l5 += '（短样本）';
-      l5 += '。';
-      l5 += summarizeFlowCum(flows.cumulative, '');
-      const st = flows.net_subscription_streak;
-      if (st && st.status === 'ok' && isNum(st.days)) l5 += st.days > 0 ? '连续净申购 ' + st.days + ' 天（' + (st.from_date || '—') + ' 至 ' + (st.to_date || '—') + '）；' : '最新完整单日未出现连续净申购；';
-      else l5 += '连续净申购：' + flowReason(st && st.status, '暂无数据') + '；';
-      const b = flows.breadth;
-      if (b && b.status === 'ok' && isNum(b.breadth_pct)) l5 += '最新单日净申购广度 ' + (b.net_subscribe_funds ?? '—') + '/' + (b.valid_funds ?? '—') + '（' + b.breadth_pct.toFixed(1) + '%）；';
-      else l5 += '净申购广度：' + flowReason(b && b.status, '暂无数据') + '；';
-      const tp = flows.topup;
-      if (tp) l5 += '托底日观察标签 ' + (isNum(tp.sample_count) ? tp.sample_count : 0) + ' 天（阈值 ' + (isNum(tp.threshold_yi) ? tp.threshold_yi.toFixed(2) : '—') + ' 亿元，仅观察标签）；';
-    }
-    l5 += styleTail;
-    lines.push(l5.replace(/；$/, '。'));
+    l5 += '净申赎为份额变动 × 收盘价的估算，非官方申赎确认，非真实账户收益。';
+    lines.push(l5);
   }
-  if (policy.configured) {
-    const hitDev = rules.filter((r) => r && r.kind === 'deviation' && r.status === 'triggered').length;
-    const hitDd = rules.filter((r) => r && r.kind === 'drawdown_review' && r.status === 'triggered').length;
-    const okN = rules.filter((r) => r && r.status === 'ok').length;
-    const other = rules.filter((r) => r && r.status !== 'triggered' && r.status !== 'ok').length;
-    let l6 = '六、用户自设规则：偏离容忍度 ' + (isNum(policy.deviation_pp) ? policy.deviation_pp.toFixed(1) + ' pp' : '未设置') + '，回撤复核阈值 ' + (isNum(policy.drawdown_review_pct) ? policy.drawdown_review_pct.toFixed(1) + '%' : '未设置') + '。';
-    if (rules.length) l6 += '本次触及：再平衡偏离 ' + hitDev + ' 项、回撤复核 ' + hitDd + ' 项；未触及 ' + okN + ' 项；未评估或未配置 ' + other + ' 项。以上仅为事实读数与用户自设规则状态，触及仅表示条件成立。';
-    else l6 += '当前没有可评估的规则项。';
-    lines.push(l6);
-  } else {
-    lines.push('六、用户自设规则：未配置 policy，当前仅展示事实读数，不做任何规则判定。');
-  }
-  lines.push('说明：仅信息参考，不构成投资建议；指数/份额数据为代理口径，非真实账户收益；净申赎为份额变动 × 收盘价的估算，非官方申赎确认。');
+  lines.push(policySummary(data));
+  lines.push('说明：仅信息参考，不构成投资建议；指数/份额数据为代理口径，非真实账户收益。');
+  for (const carry of state.carried) lines.push(carriedLine(carry) + '；原始时点保留，不代表本次刷新成功。');
   return lines.join('\n');
 }
 
@@ -1851,8 +2042,8 @@ function buildSampleStrip(sample) {
   const s = p.s;
   return h('div', { class: 'lt-sample-strip' },
     h('span', null, '样本区间 ', h('b', null, (s.start || '—') + ' 至 ' + (s.end || '—'))),
-    h('span', null, '快照日 ', h('b', null, String(s.snapshot_dates ?? '—') + ' 个')),
-    h('span', null, '相邻单日区间 ', h('b', null, String(s.valid_single_day_days ?? '—') + ' 个')),
+    h('span', null, '总快照数 ', h('b', null, String(s.snapshot_dates ?? '—') + ' 个')),
+    h('span', null, '有效完整单日 ', h('b', null, String(s.valid_single_day_days ?? '—') + ' 个')),
     h('span', null, '20 日累计需 ', h('b', null, String(p.required20) + ' 个单日')),
     h('span', null, '口径 ', h('b', null, '份额变动 × 收盘价估算（未扣费用，折溢价未计）'))
   );
@@ -1876,12 +2067,12 @@ function buildTrustLines(trust, scopeLabel) {
 function buildDirectCoverageNodes(flows) {
   const cov = flows.coverage;
   if (!cov || typeof cov !== 'object') return [];
+  const base = summarizeDirectCoverage(flows);
   const missing = Array.isArray(cov.missing) ? cov.missing : [];
-  if (missing.length) {
-    const covText = '份额覆盖：含份额序列 ' + (cov.with_share_series ?? '—') + '/' + (cov.configured ?? '—') + ' 只，含最新区间 ' + (cov.with_latest_interval ?? '—') + ' 只；缺份额 ' + missing.length + ' 只：' + missing.join('、');
-    return [h('div', { class: 'lt-inline-warn' }, covText + '。缺份额的基金（场外基金通常无本地场内份额与收盘价序列）不计入净申赎合计，当日合计标记为不完整，不使用其他 ETF 补缺口，也不以 0 代替。')];
-  }
-  return [h('div', { class: 'lt-sample-strip' }, h('span', null, '份额覆盖：含份额序列 ' + (cov.with_share_series ?? '—') + '/' + (cov.configured ?? '—') + ' 只，含最新区间 ' + (cov.with_latest_interval ?? '—') + ' 只；无缺失'))];
+  const outside = Array.isArray(cov.not_in_direct_scope) ? cov.not_in_direct_scope : [];
+  const details = '含份额序列 ' + (cov.with_share_series ?? '—') + ' 只，含最新区间 ' + (cov.with_latest_interval ?? '—') + ' 只' + (missing.length ? '；可纳入但缺份额：' + missing.join('、') : '')
+     + (outside.length ? '；不在直接资金口径：' + outside.map((x) => (typeof x === 'string' ? x : x.code || '—')).join('、') : '');
+  return [h('div', { class: missing.length || outside.length ? 'lt-inline-warn' : 'lt-sample-strip' }, base + '。' + details + '。覆盖主文只读 coverage.message，未覆盖的基金不计入有效合计，也不以 0 代替。')];
 }
 
 function buildDirectDetailNodes(data, flows) {
@@ -1892,7 +2083,7 @@ function buildDirectDetailNodes(data, flows) {
   nodes.push(h('div', { class: 'lt-alert ' + (sp.short ? 'lt-alert-warn' : 'lt-alert-neutral'), role: 'note' },
     h('span', { class: 'lt-alert-ico', 'aria-hidden': 'true' }, sp.short ? '!' : 'i'),
     h('div', { class: 'lt-alert-body' },
-      h('strong', null, sp.short ? '直接口径样本提示：20 日累计样本不足（已有 ' + (sample.valid_single_day_days ?? '—') + '/' + sp.required20 + ' 个相邻单日区间）' : '直接口径样本范围'),
+      h('strong', null, sp.short ? '直接口径样本提示：20 日累计样本不足（已有 ' + (sample.valid_single_day_days ?? '—') + '/' + sp.required20 + ' 个有效完整单日）' : '直接口径样本范围'),
       notice
     )
   ));
@@ -1946,35 +2137,34 @@ function buildDirectDetailNodes(data, flows) {
 function buildDirectPrimary(data, flows) {
   return h('div', { class: 'lt-direct is-primary' },
     h('div', { class: 'lt-subhead' },
-      h('h3', null, '直接口径：配置基金（configured_funds） ', chip('主口径', 'accent')),
+      h('h3', null, '直接口径：配置基金（configured_funds） ', chip('场内直接读数为主', 'accent')),
       h('span', { class: 'lt-submeta' }, '直接统计配置基金自身的份额数据；与场内 ETF 指数代理口径相互独立')
     ),
     buildDirectDetailNodes(data, flows)
   );
 }
 
-function buildDirectSecondary(data, flows) {
-  const cov = flows.coverage || {};
-  const missing = Array.isArray(cov.missing) ? cov.missing : [];
-  let explain;
-  if (missing.length) {
-    explain = '份额覆盖 ' + (cov.with_share_series ?? '—') + '/' + (cov.configured ?? '—') + ' 只，缺 ' + missing.length + ' 只：' + missing.join('、') + '。场外基金通常没有本地场内份额与收盘价序列，因此直接口径单日合计不完整、不显示数值（不以 0 代替），5/20 日累计样本不足，连续净申购与广度暂无有效单日。上方「场内 ETF 指数代理口径」为独立参考，不是这些基金的真实申赎。';
-  } else {
-    explain = '直接口径当日合计不完整或无有效单日样本（份额覆盖 ' + (cov.with_share_series ?? '—') + '/' + (cov.configured ?? '—') + ' 只）。不完整合计不进入累计与托底判定，不以 0 代替；上方「场内 ETF 指数代理口径」为独立参考。';
-  }
-  return h('div', { class: 'lt-direct is-secondary' },
-    h('div', { class: 'lt-subhead' },
-      h('h3', null, '直接口径：配置基金（configured_funds） ', chip('次级对照 · 合计不完整', 'muted')),
-      h('span', { class: 'lt-submeta' }, '仅说明配置基金自身的份额覆盖；场外基金无日度份额时如实为空，不使用代理数据填充')
-    ),
-    h('div', { class: 'lt-alert lt-alert-neutral', role: 'note' },
-      h('span', { class: 'lt-alert-ico', 'aria-hidden': 'true' }, 'i'),
-      h('div', { class: 'lt-alert-body' }, h('strong', null, '直接口径覆盖缺口说明'), explain)
-    ),
+function buildDirectSecondary(data, flows, presentation) {
+  const p = presentation || flowPresentation(flows);
+  const mixed = !!p && p.primary === 'mixed';
+  const detailLabel = mixed ? '独立参考 · 仅作场内直接读数对比' : '独立参考 · 不代表场外基金整体';
+  const basis = p ? (p.basis === 'offsite' ? '场外配置为主' : p.basis === 'onsite' ? '场内配置为主' : p.basis === 'mixed' ? '场内 / 场外混合，分别展示用途' : '未确认配置类型') : '独立口径列示';
+  const content = flowsIsReadable(flows, false) ? h('details', { class: 'lt-details lt-direct-details' },
+    h('summary', null, '查看直接口径明细（样本提示 / 5 日与 20 日累计 / 日度柱 / 跨期差额 / 按指数）'),
+    h('div', { class: 'lt-direct-details-body' }, buildDirectDetailNodes(data, flows))
+  ) : h('div', { class: 'lt-nodata' }, '暂无有效完整单日，直接口径金额未返回合计',
+    h('span', { class: 'lt-nodata-sub' }, flowReason(flows.status || (flows.cumulative && flows.cumulative['5d'] && flows.cumulative['5d'].status), '缺失／覆盖不全／不可信') + '；不以 0 代替，不因代理有读数就视为场外整体。'),
     h('details', { class: 'lt-details lt-direct-details' },
-      h('summary', null, '查看直接口径明细（样本提示 / 5 日与 20 日累计 / 日度柱 / 跨期差额 / 按指数）'),
+      h('summary', null, '查看直接口径样本、覆盖与缺口明细'),
       h('div', { class: 'lt-direct-details-body' }, buildDirectDetailNodes(data, flows))
-    )
+    ));
+  return h('div', { class: 'lt-direct is-secondary', dataset: { flowBasis: p ? p.basis : 'independent', flowRole: p ? p.direct_role : 'independent' } },
+    h('div', { class: 'lt-subhead' },
+      h('h3', null, '直接口径：配置基金（configured_funds） ', chip(detailLabel, 'muted')),
+      h('span', { class: 'lt-submeta' }, basis + '；配置基金自身份额的独立读数，与代理数据不可相加，不以代理填充')
+    ),
+    h('div', { class: 'lt-inline-warn lt-direct-coverage' }, summarizeDirectCoverage(flows) + '。'),
+    content
   );
 }
 
@@ -2027,7 +2217,16 @@ function buildEtfList(etfs, etfCodes) {
   }));
 }
 
-function buildEtfProxyBlock(proxy, data, primary) {
+function buildEtfProxyBlock(proxy, data, presentation, unavailableAsPrimary) {
+  const primary = !!presentation && ['etf_proxy', 'mixed'].includes(presentation.primary);
+  const total = presentation ? ({ etf_proxy: 'proxy_role', mixed: 'proxy_role', direct: 'proxy_role', none: 'direct_role' })[presentation.primary] : null;
+  const role = total ? presentation[total] : 'supplementary';
+  const readable = flowsIsReadable(proxy, true);
+  const roleText = !primary ? '代理参考（未确认场外配置，不计主要）'
+    : role === 'unavailable' || role === 'supplementary' && presentation.primary === 'etf_proxy' ? '暂无可展示的场内代理数据'
+      : role === 'mixed_reference' ? '场内 ETF 指数代理口径（场外主要可读参考，非真实申赎）'
+        : '场内 ETF 指数代理口径（主要可读参考，非真实申赎）';
+  const heading = roleText + ' ' + (proxy.label || '场内 ETF 指数代理口径');
   const label = proxy.label || '场内 ETF 指数代理口径';
   const notice = proxy.notice || '场内 ETF 份额代理：仅反映你持有基金所跟踪指数的场内 ETF 份额变化，不代表你持有的场外基金真实申赎，也不是你的账户收益或交易确认。';
   const basis = proxy.basis || '按你持有基金跟踪的指数（含主动基金手动指定的参考指数），用本地监测池中跟踪该指数的场内 ETF 的真实份额变化×当日收盘估算净申赎；优先核心池（grp=core），该指数没有核心池标的时用观察池全部；每只 ETF 只计一次。';
@@ -2040,13 +2239,13 @@ function buildEtfProxyBlock(proxy, data, primary) {
   const ps = p.s;
   const nodes = [];
   nodes.push(h('div', { class: 'lt-subhead' },
-    h('h3', null, label + ' ', chip(primary ? '主要参考 · 代理口径' : '附加代理口径', primary ? 'accent' : 'muted'), ' ', h('span', { class: 'lt-chip lt-chip-' + proxyStatusTone(status) }, proxyStatusText(status, 'proxy'))),
+    h('h3', null, heading + ' ', chip(primary ? (role === 'unavailable' ? '无代理读数' : role === 'mixed_reference' ? '场外主要参考 · 代理' : '主要可读参考 · 代理口径') : '未确认场外配置 · 独立对照', primary ? 'accent' : 'muted'), ' ', h('span', { class: 'lt-chip lt-chip-' + proxyStatusTone(status) }, proxyStatusText(status, 'proxy'))),
     h('span', { class: 'lt-submeta' }, '数据截至 ' + asOf + ' · 代理 ETF ' + (proxy.etf_count ?? etfCodes.length) + ' 只 · 跟踪指数 ' + (isNum(cov.tracked_indices) ? cov.tracked_indices : indices.length) + ' 个 · 独立口径，不与直接口径合计混加')
   ));
   nodes.push(h('div', { class: 'lt-alert lt-alert-proxy', role: 'note' },
     h('span', { class: 'lt-alert-ico', 'aria-hidden': 'true' }, '代'),
     h('div', { class: 'lt-alert-body' },
-      h('strong', null, label + '（代理数据，非真实申赎）'),
+      h('strong', null, heading + '（代理数据，非真实申赎或账户收益）'),
       h('div', null, notice),
       h('div', { class: 'lt-proxy-basis' }, '口径说明：' + basis),
       proxy.valuation_label ? h('div', { class: 'lt-proxy-valuation' }, '估值口径：' + proxy.valuation_label) : null
@@ -2060,11 +2259,19 @@ function buildEtfProxyBlock(proxy, data, primary) {
     const t = warningText(w);
     if (t && !proxyWarnMsgs.includes(t)) proxyWarnMsgs.push(t);
   }
+  const hasAnyProxy = (Array.isArray(proxy.by_index) ? proxy.by_index : []).some((x) => x && isNum(x.latest_net_flow_yi));
+  const hasCompleteProxy = (Array.isArray(proxy.daily) ? proxy.daily : []).some((d) => d && d.complete === true && d.trusted === true && isNum(d.net_flow_yi) && d.status === 'ok');
+  const emptyText = hasCompleteProxy ? '当前没有可用合计；覆盖完整的单个指数参考仍见明细，未合并为组合金额。' : '暂无有效完整单日，单指数参考不代表组合整体；缺失不计为 0。';
   if (status === 'unavailable' || !indices.length) {
-    nodes.push(h('div', { class: 'lt-nodata' }, '暂无场内 ETF 指数代理数据',
-      h('span', { class: 'lt-nodata-sub' }, (proxyWarnMsgs.length ? proxyWarnMsgs.join(' ') + ' ' : '') + '当前没有可代理的跟踪指数或代理 ETF 份额历史（status=unavailable）；不显示 0，也不用个别 ETF 或其他指数代替。直接口径与风格强弱仍照常展示。')
-    ));
+    const noData = h('div', { class: 'lt-nodata' }, primary ? '暂无可展示的场内代理数据' : '场内 ETF 代理参考暂无数据',
+      h('span', { class: 'lt-nodata-sub' }, (proxyWarnMsgs.length ? proxyWarnMsgs.join(' ') + ' ' : '') + emptyText + ' 直接口径与价格强弱单独展示。'));
+    if (unavailableAsPrimary) return h('div', { class: 'lt-etfproxy is-primary is-unavailable' }, nodes, noData);
+    nodes.push(noData);
     return h('div', { class: 'lt-etfproxy' + (primary ? ' is-primary' : '') + ' is-unavailable' }, nodes);
+  }
+  if (primary && !hasAnyProxy) {
+    nodes.push(h('div', { class: 'lt-nodata' }, role === 'unavailable' ? '场内代理在此仅作独立参考；暂无可用读数' : '暂无可展示的场内代理数据',
+      h('span', { class: 'lt-nodata-sub' }, emptyText + ' 场外配置下的主要查看入口无可用值，不代表场外整体。')));
   }
   const covBits = [];
   covBits.push('跟踪指数 ' + (cov.tracked_indices ?? indices.length) + ' 个（覆盖完整 ' + (cov.indices_ok ?? '—') + ' · 部分 ' + (cov.indices_partial ?? '—') + ' · 无数据 ' + (cov.indices_unavailable ?? '—') + '）');
@@ -2104,11 +2311,11 @@ function buildEtfProxyBlock(proxy, data, primary) {
     ))
   ));
 
-  const pnotice = ps.notice || ('场内 ETF 指数代理口径：份额快照仅自 ' + (ps.start || '—') + ' 至 ' + (ps.end || '—') + '（' + (ps.snapshot_dates ?? '—') + ' 个快照日、' + (ps.valid_single_day_days ?? '—') + ' 个相邻单日区间）；20 日累计样本不足；净申赎为份额变动×收盘价估算，非官方申赎确认；仅反映所跟踪指数的场内 ETF，不代表你持有的场外基金真实申赎。');
+  const pnotice = ps.notice || ('场内 ETF 指数代理口径：份额快照仅自 ' + (ps.start || '—') + ' 至 ' + (ps.end || '—') + '（' + (ps.snapshot_dates ?? '—') + ' 个快照日、' + (ps.valid_single_day_days ?? '—') + ' 个有效完整单日）；20 日累计样本不足；净申赎为份额变动×收盘价估算，非官方申赎确认；仅反映所跟踪指数的场内 ETF，不代表你持有的场外基金真实申赎。');
   nodes.push(h('div', { class: 'lt-alert ' + (p.short ? 'lt-alert-warn' : 'lt-alert-neutral'), role: 'note' },
     h('span', { class: 'lt-alert-ico', 'aria-hidden': 'true' }, p.short ? '!' : 'i'),
     h('div', { class: 'lt-alert-body' },
-      h('strong', null, p.short ? '代理口径样本提示：20 日累计样本不足（已有 ' + (ps.valid_single_day_days ?? '—') + '/' + p.required20 + ' 个相邻单日区间）' : '代理口径样本范围'),
+      h('strong', null, p.short ? '代理口径样本提示：20 日累计样本不足（已有 ' + (ps.valid_single_day_days ?? '—') + '/' + p.required20 + ' 个有效完整单日）' : '代理口径样本范围'),
       pnotice
     )
   ));
@@ -2174,34 +2381,60 @@ function buildEtfProxyBlock(proxy, data, primary) {
     h('p', null, '选样与计算：' + basis),
     h('p', null, '净申赎估算 =（本日代理 ETF 份额 − 上一快照份额）× 本日代理 ETF 收盘价；收盘价近似净值，未扣费用，折溢价未计。代理口径与直接口径相互独立，不合并、不互相覆盖；不代表任何机构行为确认、未来走势、你持有的场外基金真实申赎或你的账户收益。')
   ));
-  return h('div', { class: 'lt-etfproxy' + (primary ? ' is-primary' : '') }, nodes);
+  return h('div', { class: 'lt-etfproxy' + (primary ? ' is-primary' : ''), dataset: { role: role || 'supplementary' } }, nodes);
 }
 
 function hasValidDirectDaily(flows) {
-  const daily = flows && Array.isArray(flows.daily) ? flows.daily : [];
-  return daily.some((d) => d && !(isNum(d.span_days) && d.span_days > 1) && d.complete !== false && d.trusted !== false && isNum(d.net_flow_yi));
+  return flowsIsReadable(flows, false);
+}
+
+function presentationTemplate(p) {
+  if (!p) return '';
+  if (p.summary_key === 'no_flow_data' && p.primary !== 'none') return '暂无可展示的场内代理数据；以下各口径独立列示可用读数。';
+  if (p.proxy_role === 'mixed_reference') return '场内/场外分别：代理供场外主要参考、直接供场内读数，仍为独立、不可相加。';
+  if (p.primary === 'direct') return (p.basis === 'onsite' ? '纯场内配置：' : '未确认配置类型，按已有直接读数列示；') + '直接口径为主；场内 ETF 代理为独立对照。';
+  if (p.primary === 'etf_proxy' && p.proxy_role === 'primary') return '场外配置：场内 ETF 代理为主要可读参考（非真实申赎）；直接口径独立列示，不代表场外基金整体。';
+  if (p.proxy_role === 'supplementary') return '未确认配置类型或场内无直接读数：场内代理仅作独立参考，不建立主要结论。';
+  return (p.templates && typeof p.templates[p.summary_key] === 'string' && p.templates[p.summary_key]) || '暂无可用资金面读数；原因见各口径，不填 0，也不假定完整。';
 }
 
 function renderFlows(data) {
   const flows = data.flows;
   const asOf = (flows && flows.as_of) || data.as_of || '—';
   const proxy = flows && flows.etf_proxy && typeof flows.etf_proxy === 'object' ? flows.etf_proxy : null;
-  const directValid = flows ? hasValidDirectDaily(flows) : false;
-  const proxyPrimary = !!(proxy && !directValid);
+  const dailyValid = flowsIsReadable(flows, false);
+  let preview = presentationForFlows(flows);
+  if (preview && !preview.reasons.length) {
+    preview.reasons.push((preview.reason_codes || []).join('、') + '；判定依据：配置角色 ' + preview.basis + '；主要可读参考 ' + preview.primary + '；'
+      + (proxy ? '代理可展示读数 ' + (flowsIsReadable(proxy, true) ? '有' : '无') : '代理未返回')
+      + '；直接口径可展示读数 ' + (dailyValid ? '有' : '无') + '。');
+  }
   let metaText = '暂无资金面数据';
-  if (flows) metaText = '数据截至 ' + asOf + (proxy ? ' · 场内 ETF 指数代理口径' + (directValid ? ' + 直接口径' : ' + 直接口径（次级）') : ' · 范围：配置基金 · 净申赎为估算');
+  if (flows) metaText = '数据截至 ' + asOf + (preview ? ' · ' + ({ direct: '纯场内直接口径为主', mixed: '场内直接 / 场外代理分别列示', etf_proxy: '场外配置代理为主要可读参考', none: '暂无可用口径' })[preview.primary] + '；主次由配置角色决定' : ' · 沿用旧响应，按各口径独立列示');
   setMeta('flowsMeta', metaText);
+  $('flowsBody').replaceChildren();
   if (!flows || typeof flows !== 'object') {
     $('flowsBody').replaceChildren(h('div', { class: 'lt-nodata' }, '暂无阶段资金面数据', h('span', { class: 'lt-nodata-sub' }, '接口未返回 flows，或本地份额与日线数据不可用。')));
     return;
   }
   const nodes = [];
-  if (proxyPrimary) {
-    nodes.push(buildEtfProxyBlock(proxy, data, true));
-    nodes.push(buildDirectSecondary(data, flows));
+  if (preview) nodes.push(h('div', { class: 'lt-notice lt-notice-info lt-role lt-exposure-flow-note', role: 'note', dataset: { primary: preview.primary, proxyRole: preview.proxy_role, directRole: preview.direct_role, basis: preview.basis } }, h('p', { id: 'flowPresentationSummary' }, presentationTemplate(preview)), h('p', null, preview.reasons.join('；'))));
+  if (preview) {
+    const directFirst = preview.primary === 'direct';
+    const addDirect = () => preview.primary === 'direct' ? nodes.push(buildDirectPrimary(data, flows)) : nodes.push(buildDirectSecondary(data, flows, preview));
+    if (directFirst) addDirect();
+    if (proxy) nodes.push(buildEtfProxyBlock(proxy, data, preview, !dailyValid && preview.primary === 'direct'));
+    else nodes.push(h('div', { class: 'lt-nodata' }, '场内 ETF 指数代理口径未返回。'));
+    if (!directFirst) addDirect();
+    if (preview.primary === 'direct') nodes.push(buildDirectPrimary(data, flows));
+  } else if (proxy && dailyValid) {
+    nodes.push(buildDirectPrimary(data, flows));
+    nodes.push(buildEtfProxyBlock(proxy, data, null, false));
+  } else if (proxy) {
+    nodes.push(buildEtfProxyBlock(proxy, data, null, true));
+    nodes.push(buildDirectSecondary(data, flows, preview));
   } else {
     nodes.push(buildDirectPrimary(data, flows));
-    if (proxy) nodes.push(buildEtfProxyBlock(proxy, data, false));
   }
   nodes.push(buildStyleStrength(flows.style_strength));
   state.summaryText = buildSummaryText(data);
@@ -2377,25 +2610,1149 @@ function renderDiscipline(data) {
   $('disciplineBody').replaceChildren(...nodes);
 }
 
-/* init */
+/* judgment */
+
+const JUDGMENT_THRESHOLD_FIELDS = [
+  ['valuation_low_pct', '估值偏低上界'],
+  ['valuation_high_pct', '估值偏高下界'],
+  ['duplicate_exposure_review_pct', '单指数重复暴露复核'],
+  ['top1_review_pct', 'Top1 暴露复核'],
+  ['top3_review_pct', 'Top3 暴露复核']
+];
+const JUDGMENT_TIER_TONE = { low: 'tier-low', neutral: 'tier-neutral', high: 'tier-high', insufficient: 'tier-insufficient' };
+const JUDGMENT_NORMAL_TONE = 'muted';
+const JUDGMENT_REVIEW_FLAG_TONE = 'info';
+const JUDGMENT_CONC_TONE = { normal: JUDGMENT_NORMAL_TONE, elevated: JUDGMENT_REVIEW_FLAG_TONE, unevaluated: 'muted' };
+const JUDGMENT_REVIEW_TONE = { increase_review: JUDGMENT_REVIEW_FLAG_TONE, decrease_review: JUDGMENT_REVIEW_FLAG_TONE, none: JUDGMENT_NORMAL_TONE, not_configured_target: 'muted', insufficient_data: 'muted' };
+const JUDGMENT_RULE_TEXT = {
+  overweight_and_high_valuation: 'R1：高于目标达到偏离阈值，且综合估值档位偏高',
+  overweight_and_elevated_concentration: 'R2：高于目标达到偏离阈值，且集中度结论偏高',
+  underweight_low_valuation_normal_concentration: 'R3：低于目标达到偏离阈值，且综合估值档位偏低、集中度结论正常'
+};
+const JUDGMENT_MISSING_TEXT = {
+  deviation_pp: '未配置偏离容忍度（policy.deviation_pp）',
+  valuation: '估值档位数据不足',
+  concentration: '集中度结论未评估'
+};
+const JUDGMENT_REASON_TEXT = { value_missing: '当前值缺失', percentile_missing: '历史分位缺失' };
+
+function judgeNum(v, d) {
+  return isNum(v) ? fixed(v, d) : '—';
+}
+
+function judgePct(v, d = 1) {
+  return isNum(v) ? fixed(v, d) + '%' : '—';
+}
+
+function judgeToneClass(tone) {
+  return Object.values(JUDGMENT_TIER_TONE).concat(['muted', 'info']).includes(tone) ? tone : 'muted';
+}
+
+function judgeSourceText(field, source) {
+  if (source === 'policy') return '自设（policy.' + field + '）';
+  if (source === 'default') return '默认';
+  return source ? String(source) : '未配置';
+}
+
+function judgeThresholdText(field, t, suffix = '%') {
+  if (!t || typeof t !== 'object' || !isNum(t.value)) return '未配置';
+  return fixed(t.value, 1) + suffix + ' · ' + judgeSourceText(field, t.source);
+}
+
+function judgeRuleLabel(rule) {
+  if (rule === 'duplicate_index') return '单指数重复暴露';
+  if (rule === 'top1') return 'Top1 暴露';
+  if (rule === 'top3') return 'Top3 暴露';
+  return rule || '复核条件';
+}
+
+function judgmentThresholdsBar(j) {
+  const th = j.thresholds && typeof j.thresholds === 'object' ? j.thresholds : {};
+  const items = JUDGMENT_THRESHOLD_FIELDS.map(([field, label]) => h('span', { class: 'lt-policy-item' },
+    h('em', null, label),
+    h('b', null, judgeThresholdText(field, th[field]))
+  ));
+  return h('div', { class: 'lt-policy-bar lt-judge-thresholds', role: 'group', 'aria-label': '判断支持阈值与来源' },
+    h('span', { class: 'lt-judge-thresholds-title' }, '判断阈值（生效值 · 来源）'),
+    ...items
+  );
+}
+
+function buildJudgmentIndicator(title, ind0) {
+  const ind = ind0 && typeof ind0 === 'object' ? ind0 : {};
+  const available = ind.available === true;
+  const src = srcLabel(ind.source) || '—';
+  const meta = '来源 ' + src + ' · 截至 ' + (ind.as_of || '—') + ' · ' + windowText(ind.window);
+  if (!available) {
+    const reason = JUDGMENT_REASON_TEXT[ind.reason] || (ind.reason ? String(ind.reason) : '数据不足');
+    return h('div', { class: 'lt-judge-ind-row is-missing' },
+      h('div', { class: 'lt-judge-ind-head' }, h('b', null, title + ' 分位'), chip('数据不足', JUDGMENT_TIER_TONE.insufficient)),
+      h('div', { class: 'lt-judge-ind-main' }, title + '：数据不足（' + reason + '）；当前值 ' + judgeNum(ind.current, 2) + '，分位 ' + judgePct(ind.percentile_pct) + '，缺失不按 0 或 50 代入'),
+      h('div', { class: 'lt-judge-ind-sub' }, meta)
+    );
+  }
+  return h('div', { class: 'lt-judge-ind-row' },
+    h('div', { class: 'lt-judge-ind-head' }, h('b', null, title + ' 分位 ' + judgePct(ind.percentile_pct)), chip(ind.tier_label || ind.tier || '—', JUDGMENT_TIER_TONE[ind.tier] || 'muted')),
+    h('div', { class: 'lt-judge-ind-main' }, '当前值 ' + judgeNum(ind.current, 2) + ' · 分位 ' + judgePct(ind.percentile_pct) + '（' + (ind.tier_label || '—') + '）'),
+    h('div', { class: 'lt-judge-ind-sub' }, meta)
+  );
+}
+
+function buildJudgmentValCard(v) {
+  const tier = v.tier || 'insufficient';
+  const tone = JUDGMENT_TIER_TONE[tier] || 'muted';
+  const basis = Array.isArray(v.basis) ? v.basis.map((k) => String(k).toUpperCase()) : [];
+  const missing = Array.isArray(v.missing) ? v.missing.map((k) => String(k).toUpperCase()) : [];
+  const th = v.thresholds && typeof v.thresholds === 'object' ? v.thresholds : {};
+  return h('article', { class: ('lt-rule lt-judge-val ' + judgeToneClass(tone)).trim(), 'aria-label': '估值档位：' + (v.index || v.index_code || '') + ' ' + (v.tier_label || tier) },
+    h('p', { class: 'lt-judge-method-id' }, '实际方法：' + (typeof v.method === 'string' && v.method ? v.method : '方法未返回')),
+    h('div', { class: 'lt-rule-head' },
+      h('span', { class: 'lt-rule-title' }, v.index || v.index_code || '指数', v.index_code ? h('span', { class: 'lt-code-tag' }, v.index_code) : null),
+      chip(v.tier_label || tier, tone)
+    ),
+    h('dl', { class: 'lt-rule-facts' },
+      h('div', null, h('dt', null, '综合档位'), h('dd', null, v.tier_label || tier)),
+      h('div', null, h('dt', null, '综合得分'), h('dd', null, isNum(v.score) ? (v.score > 0 ? '+' + v.score : String(v.score)) : '—')),
+      h('div', null, h('dt', null, '计分依据'), h('dd', null, basis.length ? basis.join('、') : '无')),
+      h('div', null, h('dt', null, '数据不足指标'), h('dd', null, missing.length ? missing.join('、') : '无')),
+      h('div', null, h('dt', null, '数据截至'), h('dd', null, v.as_of || '—'))
+    ),
+    h('div', { class: 'lt-judge-ind' }, buildJudgmentIndicator('PE', v.pe), buildJudgmentIndicator('PB', v.pb)),
+    h('p', { class: 'lt-judge-th-line' }, '本指数阈值：偏低 ≤ ' + judgeThresholdText('valuation_low_pct', th.low_pct) + '；偏高 ≥ ' + judgeThresholdText('valuation_high_pct', th.high_pct)),
+    v.message ? h('p', { class: 'lt-rule-msg' }, v.message) : null
+  );
+}
+
+function judgmentValuationNodes(list) {
+  const items = Array.isArray(list) ? list.filter(Boolean) : [];
+  const counts = { low: 0, neutral: 0, high: 0, insufficient: 0 };
+  items.forEach((v) => { if (counts[v.tier] !== undefined) counts[v.tier] += 1; });
+  return h('div', { class: 'lt-subblock lt-judge-block', id: 'judgmentValuation' },
+    h('div', { class: 'lt-subhead' },
+      h('h3', null, '估值档位（按指数） ',
+        chip('偏低 ' + counts.low, counts.low ? JUDGMENT_TIER_TONE.low : 'muted'),
+        chip('中性 ' + counts.neutral, 'muted'),
+        chip('偏高 ' + counts.high, counts.high ? JUDGMENT_TIER_TONE.high : 'muted'),
+        chip('数据不足 ' + counts.insufficient, counts.insufficient ? JUDGMENT_TIER_TONE.insufficient : 'muted')
+      ),
+      h('span', { class: 'lt-submeta' }, '单指标档位：分位 ≤ 偏低上界为偏低，≥ 偏高下界为偏高，其余中性；综合得分由可得指标分别计 −1 / 0 / +1 后求和，缺失指标不参与、不按 0 计')
+    ),
+    items.length
+      ? h('div', { class: 'lt-rule-list' }, items.map(buildJudgmentValCard))
+      : h('p', { class: 'lt-rule-note lt-judge-empty' }, '暂无可评估的持有指数：judgment.valuation 为空（当前没有已纳入聚合的指数暴露）。')
+  );
+}
+
+function judgmentConcentrationNodes(conc0, method) {
+  const conc = conc0 && typeof conc0 === 'object' ? conc0 : null;
+  if (!conc) {
+    return h('div', { class: 'lt-subblock lt-judge-block', id: 'judgmentConcentration' },
+      h('div', { class: 'lt-subhead' }, h('h3', null, '集中度结论 '), h('span', { class: 'lt-submeta' }, '按已解析指数暴露判定')),
+      h('p', { class: 'lt-rule-note lt-judge-empty' }, '暂无集中度结论数据（接口未返回 judgment.concentration）；其他读数照常展示。')
+    );
+  }
+  const status = conc.status || 'unevaluated';
+  const tone = JUDGMENT_CONC_TONE[status] || 'muted';
+  const metrics = conc.metrics && typeof conc.metrics === 'object' ? conc.metrics : {};
+  const th = conc.thresholds && typeof conc.thresholds === 'object' ? conc.thresholds : {};
+  const partial = conc.partial_coverage === true;
+  const methodRows = h('details', { class: 'lt-details lt-judge-method', open: true }, h('summary', null, '此处采用的方法与口径'), h('p', null, (method && typeof method === 'object' ? method.concentration : method) || '方法未返回'));
+  const nodes = [];
+  nodes.push(h('div', { class: 'lt-subhead' },
+    h('h3', null, '集中度结论 ', h('code', { class: 'lt-judge-method-id' }, conc.method || conc.method_id || '方法未返回'), ' ',
+      chip(conc.status_label || status, tone),
+      partial ? chip('部分覆盖 · 仅代表已解析部分', 'warn') : null
+    ),
+    h('span', { class: 'lt-submeta' }, '按已解析指数暴露判定：任一重复暴露单指数达到阈值，或 Top1 / Top3 暴露达到阈值（含等于），结论为偏高；已解析权重为 0 时未评估')
+  ));
+  if (partial) {
+    nodes.push(h('div', { class: 'lt-inline-warn lt-judge-partial', role: 'note' },
+      '仅基于已解析指数暴露（覆盖 ' + judgePct(metrics.coverage_pct) + '），未解析权重不计入分子与分母，结论不代表整体组合。'));
+  }
+  if (status === 'unevaluated') {
+    nodes.push(methodRows);
+    nodes.push(h('div', { class: 'lt-guide-card lt-judge-empty' },
+      h('h3', null, '未评估：暂无可解析的指数暴露（已解析权重 0.0%）'),
+      h('p', null, conc.message || '集中度结论：未评估。暂无可解析的指数暴露（已解析权重 0.0%）。'),
+      h('p', null, '未评估时不触发任何阈值。阈值设置：单指数重复暴露复核 ' + judgeThresholdText('duplicate_exposure_review_pct', th.duplicate_exposure_review_pct) + '；Top1 暴露复核 ' + judgeThresholdText('top1_review_pct', th.top1_review_pct) + '；Top3 暴露复核 ' + judgeThresholdText('top3_review_pct', th.top3_review_pct) + '。')
+    ));
+    return h('div', { class: 'lt-subblock lt-judge-block', id: 'judgmentConcentration' }, nodes);
+  }
+  const facts = h('dl', { class: 'lt-rule-facts lt-judge-metrics' },
+    h('div', null, h('dt', null, 'Top1 指数暴露'), h('dd', null, judgePct(metrics.top1_index_pct))),
+    h('div', null, h('dt', null, 'Top3 指数暴露'), h('dd', null, judgePct(metrics.top3_index_pct))),
+    h('div', null, h('dt', null, '同指数重复暴露合计'), h('dd', null, judgePct(metrics.duplicate_exposure_pct))),
+    h('div', null, h('dt', null, '单指数重复暴露最大'), h('dd', null, isNum(metrics.max_duplicate_index_pct) ? judgePct(metrics.max_duplicate_index_pct) : '无')),
+    h('div', null, h('dt', null, '指数 HHI（已解析部分）/ 有效指数数'), h('dd', null, judgeNum(metrics.index_hhi, 3) + ' / ' + judgeNum(metrics.effective_n, 2))),
+    h('div', null, h('dt', null, '已解析覆盖'), h('dd', null, judgePct(metrics.coverage_pct))),
+    h('div', null, h('dt', null, 'Top3 指数'), h('dd', null, Array.isArray(metrics.top3_indices) && metrics.top3_indices.length ? metrics.top3_indices.join('、') : '—'))
+  );
+  const triggers = Array.isArray(conc.triggers) ? conc.triggers.filter(Boolean) : [];
+  nodes.push(methodRows);
+  nodes.push(h('div', { class: 'lt-subcard lt-judge-conc' },
+    facts,
+    h('p', { class: 'lt-judge-th-line' }, '本区阈值：单指数重复暴露复核 ≥ ' + judgeThresholdText('duplicate_exposure_review_pct', th.duplicate_exposure_review_pct) + '；Top1 暴露复核 ≥ ' + judgeThresholdText('top1_review_pct', th.top1_review_pct) + '；Top3 暴露复核 ≥ ' + judgeThresholdText('top3_review_pct', th.top3_review_pct)),
+    triggers.length
+      ? h('div', { class: 'lt-judge-triggers' },
+          h('div', { class: 'lt-judge-subtitle' }, '触发的复核条件（' + triggers.length + ' 项）'),
+          h('ul', { class: 'lt-bullet-list lt-judge-trigger-list' }, triggers.map((t) => h('li', null,
+            chip(judgeRuleLabel(t.rule), JUDGMENT_REVIEW_FLAG_TONE),
+            ' ',
+            h('span', { class: 'lt-judge-trigger-text' }, t.message || '')
+          )))
+        )
+      : h('p', { class: 'lt-rule-note lt-judge-no-trigger' }, '未达到任何复核阈值。'),
+    conc.message ? h('p', { class: 'lt-rule-msg' }, conc.message) : null
+  ));
+  return h('div', { class: 'lt-subblock lt-judge-block', id: 'judgmentConcentration' }, nodes);
+}
+
+function rrMethod(item) {
+  const method = state.data && state.data.judgment && state.data.judgment.method;
+  const rules = method && typeof method === 'object' && method.rules;
+  return item && Array.isArray(item.matched_rules) && item.matched_rules.length ? item.matched_rules.map((r) => rules && rules[r]).filter(Boolean).join('；') : '';
+}
+
+function buildJudgmentReviewCard(item) {
+  const status = item.status || 'insufficient_data';
+  const tone = JUDGMENT_REVIEW_TONE[status] || 'muted';
+  const matched = Array.isArray(item.matched_rules) ? item.matched_rules : [];
+  const missing = Array.isArray(item.missing) ? item.missing : [];
+  const th = item.thresholds && typeof item.thresholds === 'object' ? item.thresholds : {};
+  const devTh = th.deviation_pp && typeof th.deviation_pp === 'object' ? th.deviation_pp : {};
+  const devTxt = isNum(devTh.value)
+    ? '±' + fixed(devTh.value, 1) + ' pp · ' + judgeSourceText('deviation_pp', devTh.source)
+    : '未配置（policy.deviation_pp）';
+  let detail;
+  if (matched.length) {
+    detail = h('div', { class: 'lt-judge-rules' },
+      h('div', { class: 'lt-judge-subtitle' }, '命中的复核规则'),
+      h('ul', { class: 'lt-bullet-list lt-judge-rule-list' }, matched.map((r) => h('li', null, JUDGMENT_RULE_TEXT[r] || String(r))))
+    );
+  } else if (status === 'insufficient_data') {
+    detail = h('div', { class: 'lt-judge-rules lt-judge-missing' },
+      h('div', { class: 'lt-judge-subtitle' }, '判定所需输入不足'),
+      h('ul', { class: 'lt-bullet-list' }, missing.length
+        ? missing.map((m) => h('li', null, JUDGMENT_MISSING_TEXT[m] || String(m)))
+        : h('li', null, '缺少必要输入'))
+    );
+  } else if (status === 'not_configured_target') {
+    detail = h('p', { class: 'lt-rule-note lt-judge-config-note' }, '未配置该指数的自设目标权重（policy.targets），不做方向性复核。');
+  } else {
+    detail = h('p', { class: 'lt-rule-note lt-judge-config-note' }, '未命中任何复核规则（R1 / R2 / R3）。');
+  }
+  return h('article', { class: ('lt-rule lt-judge-review ' + judgeToneClass(tone)).trim(), dataset: { judgeTone: tone }, 'aria-label': '复核规则提示：' + (item.index || item.index_code || '') + ' ' + (item.status_label || status) },
+    h('p', { class: 'lt-judge-method-id' }, '复核方法：' + (typeof item.method === 'string' && item.method ? item.method : rrMethod(item) || '方法未返回')),
+    h('div', { class: 'lt-rule-head' },
+      h('span', { class: 'lt-rule-title' }, item.index || item.index_code || '指数', item.index_code ? h('span', { class: 'lt-code-tag' }, item.index_code) : null),
+      chip(item.status_label || status, tone)
+    ),
+    h('dl', { class: 'lt-rule-facts' },
+      h('div', null, h('dt', null, '实际指数暴露'), h('dd', null, judgePct(item.actual_pct))),
+      h('div', null, h('dt', null, '自设目标权重'), h('dd', null, isNum(item.target_pct) ? judgePct(item.target_pct) : '未配置目标')),
+      h('div', null, h('dt', null, '偏离（实际 − 目标）'), h('dd', null, isNum(item.deviation_pp) ? fSignedPp(item.deviation_pp) : '—')),
+      h('div', null, h('dt', null, '自设偏离容忍度'), h('dd', null, isNum(item.deviation_threshold_pp) ? '±' + fixed(item.deviation_threshold_pp, 1) + ' pp' : '未配置')),
+      h('div', null, h('dt', null, '综合估值档位'), h('dd', null, item.valuation_tier_label || '—')),
+      h('div', null, h('dt', null, '集中度结论'), h('dd', null, item.concentration_status_label || '—')),
+      h('div', null, h('dt', null, '集中度覆盖'), h('dd', null, judgePct(item.coverage_pct)))
+    ),
+    detail,
+    h('p', { class: 'lt-judge-th-line' }, '本项阈值：偏离 ' + devTxt + '；估值 偏低 ≤ ' + judgeThresholdText('valuation_low_pct', th.valuation_low_pct) + ' / 偏高 ≥ ' + judgeThresholdText('valuation_high_pct', th.valuation_high_pct) + '；单指数重复暴露复核 ≥ ' + judgeThresholdText('duplicate_exposure_review_pct', th.duplicate_exposure_review_pct) + '；Top1 暴露复核 ≥ ' + judgeThresholdText('top1_review_pct', th.top1_review_pct) + '；Top3 暴露复核 ≥ ' + judgeThresholdText('top3_review_pct', th.top3_review_pct)),
+    item.message ? h('p', { class: 'lt-rule-msg' }, item.message) : null
+  );
+}
+
+function judgmentRebalanceNodes(rr0) {
+  const rr = rr0 && typeof rr0 === 'object' ? rr0 : {};
+  const items = Array.isArray(rr.items) ? rr.items.filter(Boolean) : [];
+  const sum = rr.summary && typeof rr.summary === 'object' ? rr.summary : {};
+  const nodes = [];
+  nodes.push(h('div', { class: 'lt-subhead' },
+    h('h3', null, '复核规则提示（按指数） ',
+      chip('触发增加敞口复核 ' + (isNum(sum.increase_review) ? sum.increase_review : 0), sum.increase_review ? JUDGMENT_REVIEW_FLAG_TONE : 'muted'),
+      chip('触发降低敞口复核 ' + (isNum(sum.decrease_review) ? sum.decrease_review : 0), sum.decrease_review ? JUDGMENT_REVIEW_FLAG_TONE : 'muted'),
+      chip('无规则触发 ' + (isNum(sum.none) ? sum.none : 0), 'muted'),
+      chip('未配置目标 ' + (isNum(sum.not_configured_target) ? sum.not_configured_target : 0), 'muted'),
+      chip('数据不足 ' + (isNum(sum.insufficient_data) ? sum.insufficient_data : 0), 'muted')
+    ),
+    h('span', { class: 'lt-submeta' }, '共 ' + (isNum(sum.total) ? sum.total : items.length) + ' 条 · 仅按你自设的目标、偏离容忍度与固定规则判定')
+  ));
+  nodes.push(h('details', { class: 'lt-details lt-judge-method', open: true }, h('summary', null, '此处采用的复核规则方法'), h('p', null, (rr.method && typeof rr.method === 'object' ? rr.method.rebalance_review : rr.method) || (items.length && items[0].method ? '方法标识：' + items[0].method : '此区的方法说明未返回；下列阈值来源仅按实际字段展示。'))));
+  if (rr.note) nodes.push(h('p', { class: 'lt-rule-note lt-judge-note' }, rr.note));
+  if (!items.length) {
+    nodes.push(h('p', { class: 'lt-rule-note lt-judge-empty' }, '暂无可复核的已纳入持有指数（当前没有已解析的指数暴露）；未配置目标时不做方向性判定。'));
+  } else {
+    nodes.push(h('div', { class: 'lt-rule-list' }, items.map(buildJudgmentReviewCard)));
+  }
+  return h('div', { class: 'lt-subblock lt-judge-block', id: 'judgmentRebalance' }, nodes);
+}
+
+function judgmentMethodNodes(j) {
+  const m = j.method && typeof j.method === 'object' ? { ...j.method } : j.method;
+  const rows = [['valuation', '估值档位'], ['concentration', '集中度结论'], ['rebalance_review', '复核规则']]
+    .filter(([key]) => typeof m[key] === 'string' && m[key])
+    .map(([key, title]) => h('div', null, h('dt', null, title), h('dd', null, m[key])));
+  if (!rows.length) return null;
+  return h('details', { class: 'lt-details lt-judge-method', open: true },
+    h('summary', null, '固定计算方法（方法与关键口径始终显示）'),
+    h('dl', { class: 'lt-judge-method-list' }, rows)
+  );
+}
+
+function renderJudgment(data) {
+  setMeta('judgmentMeta', '固定规则 + 用户自设阈值 · 仅事实归纳与规则触发结果');
+  const j = data && data.judgment;
+  if (!j || typeof j !== 'object') {
+    $('judgmentBody').replaceChildren(h('p', { class: 'lt-rule-note lt-judge-empty' }, '暂无判断支持数据（接口未返回 judgment 字段）；其余事实读数照常展示。'));
+    return;
+  }
+  const disclaimer = typeof j.disclaimer === 'string' && j.disclaimer ? j.disclaimer : '以下档位、集中度结论与复核提示仅由公开数据与用户自设阈值按固定规则计算，是事实归纳与规则触发结果，不构成投资建议。';
+  const nodes = [
+    h('div', { class: 'lt-inline-warn lt-judge-disclaimer', role: 'note' }, disclaimer),
+    judgmentThresholdsBar(j),
+    judgmentValuationNodes(j.valuation),
+    judgmentConcentrationNodes(j.concentration, j.method),
+    judgmentRebalanceNodes(j.rebalance_review),
+    judgmentMethodNodes(j)
+  ];
+
+  nodes.push(h('div', { class: 'lt-fineprint' },
+    h('p', null, '以上档位、集中度结论与复核提示仅由公开数据与用户自设阈值按固定规则计算，是事实归纳与规则触发结果，不构成投资建议；页面不输出任何交易指令或收益预测。')
+  ));
+  $('judgmentBody').replaceChildren(...nodes);
+}
+
+
+/* write policies */
+let sessionPromise = null;
+const pendingWrite = { action: null, retry: false, auth: false, ticket: 0 };
+
+function writeModeLabel() {
+  const w = state.write;
+  if (w.policy === 'off') return '只读模式';
+  if (w.writable !== true) return w.policy === 'trusted_proxy' ? '未获写入入口' : '此入口只读 · 本机直连可写';
+  return w.policy === 'trusted_proxy' ? (w.session ? '写会话已开启 · 仅此页内存' : '写会话锁定') : '本机直写';
+}
+
+function renderWriteMode() {
+  const w = state.write;
+  const canWrite = w.writable === true && ['local', 'trusted_proxy'].includes(w.policy);
+  if (w.policy === 'off') state.write.session = null;
+  const badge = $('writeModeBadge');
+  if (badge) {
+    badge.hidden = false;
+    badge.textContent = writeModeLabel();
+    badge.dataset.policy = w.policy || 'unknown';
+  }
+  $('editFundsBtn').disabled = !canWrite;
+  $('editFundsBtn').hidden = !canWrite;
+  if (!canWrite) {
+    state.write.session = null;
+    const closing = document.querySelector('#fundEditDrawer:not(.hidden)');
+    if (closing && fundEditor.busy !== true) {
+      fundEditor.open = false;
+      closing.classList.add('hidden');
+      closing.setAttribute('aria-hidden', 'true');
+      $('fundEditMask').classList.add('hidden');
+      closeWriteAuth(false);
+    }
+    if ($('fundEditMask')) $('fundEditMask').hidden = true;
+  }
+  updateRefreshButton();
+  editorBusy(fundEditor.busy === true);
+}
+
+async function loadWriteMode() {
+  try {
+    const w = await request(API + '/write_policy', { method: 'GET' }, 15000);
+    if (!w || typeof w !== 'object') throw new Error('写策略接口未返回有效数据');
+    state.write = { writable: w.writable === true && ['local', 'trusted_proxy'].includes(w.policy),
+      policy: typeof w.policy === 'string' ? w.policy : '', session: null, password: null,
+      passwordHeader: typeof w.password_header === 'string' ? w.password_header : '',
+      sessionHeader: typeof w.session_header === 'string' ? w.session_header : '' };
+  } catch (err) {
+    state.write = { writable: false, policy: '', session: null, password: null };
+    showToast('暂未确认写权限，读取不受影响。', 'info', 7000);
+  }
+  state.loading = false;
+  renderWriteMode();
+}
+
+function writeHeaders() {
+  const headers = {};
+  const w = state.write;
+  if (w.session && typeof w.sessionHeader === 'string' && w.sessionHeader && typeof w.session.lease === 'string') headers[w.sessionHeader] = w.session.lease;
+  return headers;
+}
+
+function closeWriteAuth(focus = true) {
+  const box = $('writeAuth');
+  if (!box) return;
+  box.classList.add('hidden');
+  box.hidden = true;
+  $('writeAuthEntry').replaceChildren();
+  if (focus && fundEditor.open) $('fundEditDrawer').focus();
+}
+
+function writeAuthMessage(error) {
+  if ($('writeAuthPolicy')) $('writeAuthPolicy').textContent = '当前写策略：' + state.write.policy + '（trusted_proxy 需要独立写口令；正文读取不需要此授权）。';
+  $('writeAuthError').textContent = error || '';
+  $('writeAuthError').hidden = !error;
+  const canContinue = !sessionPromise && ((pendingWrite.action && pendingWrite.auth) || !!state.write.session);
+  $('writeAuthContinue').disabled = !canContinue;
+  $('writeAuthContinue').hidden = !pendingWrite.action;
+  $('writeAuthContinue').textContent = sessionPromise ? '正在验证…' : state.write.session ? '继续原操作' : '重新验证并继续';
+}
+
+function showWriteAuth(retry, message) {
+  const box = $('writeAuth');
+  const old = $('fundWritePassword');
+  const initialState = !!state.write.session || sessionPromise !== null;
+  if (pendingWrite.action) retry = pendingWrite.retry || initialState || !$('writeAuthForm');
+  if (retry || !$('writeAuthForm') || !pendingWrite.auth) {
+    if (old) { old.value = ''; old.parentElement?.remove(); }
+    pendingWrite.ticket += 1;
+    pendingWrite.retry = retry;
+    pendingWrite.auth = true;
+    const input = h('input', { type: 'password', id: 'fundWritePassword', name: 'fund-write-password', autocomplete: 'off', 'aria-label': '独立写口令', placeholder: '独立写口令（仅保存在本页内存）' });
+    const form = h('form', { class: 'fund-editor-actions', id: 'writeAuthForm' });
+    form.append(h('label', null, '独立写口令 ', input), h('button', { type: 'submit', class: 'lt-btn lt-btn-accent', id: 'fundWriteAuthBtn' }, '验证并继续'));
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (sessionPromise) return;
+      const secret = input.value;
+      input.value = '';
+      state.write.password = secret;
+      if (!state.write.password) { input.value = ''; writeAuthMessage('请输入独立写口令。'); input.focus(); return; }
+      retryPendingWrite(false, pendingWrite.retry);
+    });
+    $('writeAuthEntry').replaceChildren(form);
+  }
+  box.hidden = false;
+  box.classList.remove('hidden');
+  $('writeAuth').style.display = 'block';
+  box.scrollIntoView({ block: 'nearest' });
+  $('writeAuth').style.display = '';
+  writeAuthMessage(message || (retry ? '写会话已过期或失效，请重新验证；原操作尚未执行。' : '此操作需要独立写口令，验证通过后会继续原操作。'));
+  $('fundWritePassword').focus();
+}
+
+async function retryPendingWrite(forgetPassword = false, retry = true) {
+  if (sessionPromise) return;
+  if (forgetPassword) { state.write.session = null; state.write.password = null; }
+  if (!pendingWrite.action) { closeWriteAuth(); return; }
+  showWriteAuth(retry, retry ? '请重新验证独立写口令。' : '独立写口令验证与操作继续。');
+  if (state.write.password) await ensureWriteSession(retry);
+}
+
+function finishPendingWrite() {
+  const action = pendingWrite.action;
+  if (pendingWrite.auth && $('fundWriteAuthBtn')?.disabled) return '';
+  pendingWrite.action = null;
+  pendingWrite.auth = false;
+  pendingWrite.retry = false;
+  closeWriteAuth();
+  return action;
+}
+
+function credentialHeaders(secret) {
+  const name = state.write.passwordHeader;
+  if (!name || typeof name !== 'string' || typeof secret !== 'string' || !secret) return {};
+  return { [name]: secret };
+}
+
+async function ensureWriteSession(retry = false) {
+  if (state.write.writable !== true) return false;
+  if (state.write.policy === 'local') return true;
+  if (state.write.policy !== 'trusted_proxy') return false;
+  if (state.write.session) return true;
+  if (sessionPromise) return sessionPromise;
+  const previousPromise = sessionPromise; let resumeAction = null;
+  let resolveOwner = null;
+  const myPromise = new Promise((resolve) => { resolveOwner = resolve; });
+  sessionPromise = myPromise;
+  const run = (async () => {
+    if (typeof state.write.password !== 'string' || !state.write.password) {
+      editorStatus(retry ? '短期写会话失效。草稿保留；请在页面授权框重新验证。' : '', 'is-run');
+      showWriteAuth(retry);
+      return false;
+    }
+    try {
+      const lease = await request(API + '/write_session', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...credentialHeaders(state.write.password) }, body: '{}' }, 15000);
+      if (!lease || typeof lease.lease !== 'string' || !lease.lease
+          || (typeof lease.session_header === 'string' && lease.session_header && lease.session_header !== state.write.sessionHeader)) throw new Error('未取得可用的短期写会话');
+      state.write.session = { lease: lease.lease };
+      renderWriteMode();
+      editorStatus('写会话已开启；授权过期或页面刷新后需重新验证，草稿保留。', 'is-run');
+      if (pendingWrite.action) resumeAction = finishPendingWrite();
+      if (pendingWrite.action && !resumeAction) { resolveOwner(false); finish(); return false; }
+      return true;
+    } catch (err) {
+      state.write.session = null;
+      if (err.code === 'WRITE_AUTH_FAILED' || err.code === 'WRITE_DISABLED') state.write.password = null;
+      renderWriteMode();
+      const explanation = err.code === 'WRITE_DISABLED' ? '写权限不可用；核对 LONGTERM_WRITE_POLICY、独立写口令与可信入口设置。'
+        : err.code === 'WRITE_AUTH_FAILED' ? '独立写口令错误，原操作未执行。' : err.message || '写入口不可用。';
+      editorStatus('写入未获授权，草稿与版本保留。', 'is-err');
+      showWriteAuth(retry, explanation);
+      return false;
+    }
+  })();
+  let finish = () => {};
+  const settleOwn = new Promise((resolve) => { finish = resolve; });
+  const owner = Promise.race([run.then((value) => ({value, resumed:false})), settleOwn.then(() => ({value:true, resumed:true}))]);
+  owner.then(({value}) => { resolveOwner(value); });
+  let outcome = null;
+  try {
+    outcome = await owner;
+  } finally {
+    if (sessionPromise === myPromise) {
+      sessionPromise = previousPromise;
+      if ($('writeAuth') && !$('writeAuth').hidden) writeAuthMessage($('writeAuthError') ? $('writeAuthError').textContent : '');
+    }
+  }
+  if (outcome.resumed) return true;
+  if (outcome.value === true && resumeAction) {
+    if (resumeAction === 'refresh') await startRefresh();
+    else if (resumeAction === 'save' && fundEditor.open) await saveFundEditor();
+  }
+  return outcome.value;
+}
+
+function writeModeUnavailable() {
+  state.write.session = null;
+  if (state.write.policy === 'off') state.write.password = null;
+  renderWriteMode();
+  if (state.write.policy === 'off' || state.write.writable !== true) {
+    const why = state.write.policy === 'off' ? '当前为只读模式（off）。' : '此入口未获写权限，本机直连或可信入口配置以服务为准。';
+    if (pendingWrite.action) { const action = pendingWrite.action; pendingWrite.action = null; pendingWrite.retry = false; pendingWrite.auth = false; closeWriteAuth(); showToast(why + '未执行写操作，原草稿保留。', 'error', 8000); return; }
+    return why;
+  }
+  showWriteAuth(true, '写会话已失效或被拒绝，原操作未执行。请重新验证后继续。');
+  return '写入被拒绝（' + (pendingWrite.action || 'unknown') + '），原操作尚未执行。';
+}
+
+function writeFailure(err) {
+  state.write.session = null;
+  if (err.code === 'WRITE_AUTH_FAILED') state.write.password = null;
+  renderWriteMode();
+  if (err.status === 401 || err.status === 403) {
+    const why = err.code === 'WRITE_DISABLED' ? '服务只读或未启用写口令；需 LONGTERM_WRITE_POLICY=trusted_proxy、独立 LONGTERM_WRITE_PASSWORD 与可信网关配置。'
+      : err.code === 'WRITE_AUTH_FAILED' ? '写口令验证失败。' : '写会话缺失或过期，或入口未受信任。';
+    return why + ' 核对部署后重新验证；草稿与版本保留，不清空旧版本绕过。';
+  }
+  return err.message || '写操作失败';
+}
+
+const fundEditor = {
+  open: false, config: null, draft: [], snapshot: '', snapshotBase: null,
+  indexes: [], resolution: new Map(), revision: null, preview: null,
+  busy: false, state: 'idle', loadSeq: 0, remote: null
+};
+
+function editorMsg(text, isErr) {
+  const box = $('fundAddMsg');
+  box.textContent = text || '';
+  box.classList.toggle('is-err', !!isErr);
+}
+
+function editorStatus(text, tone) {
+  const box = $('fundEditStatus');
+  box.classList.remove('hidden', 'is-ok', 'is-err', 'is-run');
+  if (tone) box.classList.add(tone);
+  box.textContent = text || '';
+  box.hidden = false;
+  box.style.display = '';
+}
+
+function setDraftState(next, text) {
+  fundEditor.state = next;
+  const box = $('fundEditStatus');
+  box.dataset.draftState = next;
+  box.hidden = false;
+  if (text) editorStatus(text, next === 'saved' ? 'is-ok' : ['invalid', 'load_failed', 'conflict'].includes(next) ? 'is-err' : 'is-run');
+  box.querySelector('.draft-state-label')?.remove();
+  const labels = { idle: '等待读取', loading: '读取配置中', dirty: '草稿未保存', saving: '正在保存', saved: '已保存', conflict: '版本冲突 · 草稿保留', invalid: '校验失败 · 草稿保留', load_failed: '读取失败 · 草稿不可写' };
+  if (box.textContent.trim()) box.append(h('span', { class: 'draft-state-label' }, ' ｜ 状态：' + (labels[next] || next)));
+  editorBusy(['loading', 'saving'].includes(next));
+  $('fundSaveBtn').disabled = ['loading', 'saving', 'load_failed', 'conflict'].includes(next) || !state.write.writable;
+}
+
+function editorBusy(busy) {
+  fundEditor.busy = busy === true;
+  const locked = !!busy;
+  ['fundLookupBtn', 'fundAddBtn', 'fundEditClose'].forEach((id) => { if ($(id)) $(id).disabled = locked; });
+  $('fundEditDrawer').querySelectorAll('.fund-row select, .fund-row input, .fund-row button').forEach((el) => {
+    el.disabled = locked || Boolean(el.id && el.id.startsWith('fundRestore-') && el.dataset.hasExplicit !== 'true');
+  });
+  $('fundSaveBtn').disabled = locked || !state.write.writable || ['loading', 'load_failed', 'conflict'].includes(fundEditor.state);
+  $('fundResetBtn').disabled = locked || !fundEditor.snapshot || ['conflict', 'load_failed', 'loading'].includes(fundEditor.state);
+  $('fundCodeInput').disabled = locked;
+  $('fundResetBtn').title = '恢复本次读取的配置基线；不会改变配置修订号，也不等同服务端并发合并。';
+}
+
+function overviewFundOf(code) {
+  const list = state.data && state.data.state === 'ready' && Array.isArray(state.data.funds) ? state.data.funds : [];
+  return list.find((f) => f && f.code === code) || null;
+}
+
+function resolutionOf(code) {
+  const r = fundEditor.resolution.get(code);
+  if (r) return r;
+  const ov = overviewFundOf(code);
+  return ov ? { code, index_code: ov.index_code || '', index: ov.index || '', source: ov.index_source,
+    status: ov.status, mapping_mode: ov.mapping_mode, warnings: ov.warnings, type: ov.type, supported: ov.supported } : null;
+}
+
+function explicitIndexOf(it) { return it.index_code || it.index || ''; }
+
+function indexCodeOfDraft(it) {
+  if (it.index_code) return it.index_code;
+  if (typeof it.index === 'string' && it.index) {
+    const hit = fundEditor.indexes.find((ix) => ix.name === it.index || ix.code === it.index);
+    return hit ? hit.code : it.index;
+  }
+  return '';
+}
+
+function resolvedIndexForDraft(it) {
+  const explicit = indexCodeOfDraft(it);
+  if (explicit) return { code: explicit, source: 'config', explicit: true };
+  const r = resolutionOf(it.code);
+  return r ? { code: r.index_code || '', index: r.index || '', source: r.source || null, status: r.status || null, mapping: r.mapping_mode || null, explicit: false } : null;
+}
+
+function isIndexFund(it) {
+  const r = resolutionOf(it.code);
+  const ov = overviewFundOf(it.code);
+  if (r && r.type && r.type !== 'unknown') {
+    if (!it.index && (it.index_code === undefined || (r.mapping_mode === 'manual_proxy' && r.index_source === 'config'))) return String(r.type).includes('指数型-股票');
+    return String(r.type).includes('指数型-股票');
+  }
+  const ovMeta = (state.data?.funds || []).find((f) => f.code === it.code);
+  if (ovMeta && ovMeta.type && ovMeta.type !== 'unknown') return String(ovMeta.type).includes('指数型-股票');
+  return it._kind ? it._kind === 'index' : true;
+}
+
+function hasWeight(it) { return it.weight !== null && it.weight !== undefined && it.weight !== ''; }
+
+function editorSummary() {
+  const box = $('fundEditSummary');
+  const draft = fundEditor.draft;
+  const n = draft.length;
+  const filled = draft.filter(hasWeight).length;
+  const indexes = new Set(draft.map(explicitIndexOf).filter(Boolean));
+  let weightText = '—';
+  if (n === 0) weightText = '未配置';
+  else if (filled === 0) weightText = '等权（全部留空）';
+  else if (filled === n) weightText = '按相对权重（归一化）';
+  else weightText = '权重不完整';
+  box.replaceChildren(
+    h('span', null, '共 ', h('b', null, String(n)), ' 只'),
+    h('span', null, '权重 ', h('b', null, String(filled === n && n > 0 ? n : filled)), filled === n && n > 0 ? ' 只已填' : ''),
+    h('span', null, '权重口径 ', weightText),
+    h('span', null, '手动指定 ', h('b', null, String(indexes.size)), ' 类指数'),
+    fundEditor.revision ? h('span', { class: 'lt-judge-method-id', id: 'configRevisionLabel' }, '配置修订号：' + fundEditor.revision) : null
+  );
+}
+
+function editorDirty() { return !!fundEditor.snapshot && JSON.stringify(fundEditor.draft) !== fundEditor.snapshot; }
+
+function draftChanged() {
+  if (!fundEditor.busy && fundEditor.open) {
+    $('fundAuditBtn').style.display = 'none';
+    setDraftState('dirty');
+    editorSummary();
+  }
+}
+
+function editorPayload() {
+  return { version: 1, funds: fundEditor.draft.map((it) => ({ ...it })), ...(fundEditor.config && fundEditor.config.policy ? { policy: fundEditor.config.policy } : {}) };
+}
+
+function renderFundEditor() {
+  const list = $('fundEditList');
+  const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.id : '';
+  const scrollTop = $('fundEditDrawer').querySelector('.wd-body')?.scrollTop || 0;
+  list.replaceChildren();
+  const draft = fundEditor.draft;
+  $('fundEditEmpty').hidden = draft.length !== 0;
+  editorSummary();
+  draft.forEach((it, index) => {
+    const r = resolutionOf(it.code);
+    const ov = overviewFundOf(it.code);
+    const name = (ov && ov.name) || it.name || it.code;
+    const typeText = (ov && ov.type) || it._type || '';
+    const isIndex = isIndexFund(it);
+    const manual = explicitIndexOf(it);
+    const explicitCode = indexCodeOfDraft(it);
+    const resolved = resolvedIndexForDraft(it);
+    const row = h('div', { class: 'fund-row' });
+    row.append(h('div', { class: 'fund-row-main' },
+      h('div', { class: 'fund-row-name' }, name),
+      h('div', { class: 'fund-row-sub' }, h('code', null, it.code), typeText ? h('span', null, '· ' + typeText) : null,
+        r && r.mapping_mode === 'manual_proxy' ? chip('参考指数代理', 'warn') : null,
+        r && r.mapping_mode === 'tracked_index' ? chip('按跟踪指数', 'accent') : null)
+    ));
+    const intent = h('select', { id: 'fundIntent-' + it.code, 'aria-label': name + ' 的显式指数配置' });
+    intent.append(h('option', { value: 'auto' }, isIndex ? '自动跟踪（不写入显式指数）' : manual ? '不指定参考指数（取消代理）' : '未指定参考指数（不参与指数聚合）'));
+    fundEditor.indexes.forEach((ix) => intent.append(h('option', { value: ix.code }, (isIndex ? '手动跟踪指定指数 ' : '手动参考指数 ') + ix.name + '（' + ix.code + '）')));
+    if (explicitCode && !fundEditor.indexes.some((ix) => ix.code === explicitCode)) intent.append(h('option', { value: explicitCode }, '历史显式指数 ' + explicitCode + '（仅展示，不入聚合）'));
+    intent.value = explicitCode || 'auto';
+    intent.disabled = fundEditor.busy;
+    const intentNote = (manual ? (isIndex ? '指定跟踪指数，权重修改不固化自动识别。' : '手动参考指数仅作代理，非真实持仓穿透或净值。') :
+      (isIndex ? '不写入参考指数，后台识别与降级规则优先。' : '未指定参考指数：该非指数型基金不计入指数聚合（通常 unsupported、mapping_mode=null）。'));
+    const shown = resolved && resolved.code ? (manual ? '手动配置 ' : '自动识别只读 ') + (resolved.index ? resolved.index + ' · ' : '') + resolved.code + '（' + indexSourceLabel(resolved.source) + '）' : '当前展示：' + (r && r.status === 'degraded' ? '待解析 / 降级' : '缺失 / 未指定') + '，仅来自后台解析';
+    const intentFact = '配置：' + (manual ? (isIndex ? '手动跟踪指数 ' : '手动参考指数 ') + manual : (isIndex ? '自动跟踪' : '未指定参考指数（待解析）')) + ' · ' + shown + '。' + intentNote;
+    const selectIntent = (value, confirm) => {
+      const apply = () => {
+        if (value === 'auto' || value === '') { delete it.index_code; delete it.index; }
+        else { it.index_code = value; delete it.index; }
+        draftChanged(); renderFundEditor();
+        editorMsg(value === 'auto' || value === '' ? '已把本地草稿改为自动跟踪或未指定参考指数；此变更不影响后台解析的只读展示。' : '已指定本地草稿显式指数；核对后主动保存。', false);
+      };
+      const holder = row.querySelector('.fund-row-intent');
+      holder.querySelector('.fund-restore-confirm')?.remove();
+      if (!confirm) { apply(); return; }
+      const warning = isIndex ? '「恢复自动」将清除本基金 index 与 index_code，保存后跟踪由后台识别。' : '「取消参考指数」将移除显式参考指数，非指数基金恢复未指定（通常不参与聚合），不凭缓存回退旧参考指数。';
+      holder.append(h('div', { class: 'fund-restore-confirm' }, h('p', { role: 'note' }, warning),
+        h('button', { id: 'fundRestoreConfirm-' + it.code, type: 'button', class: 'wd-btn wd-btn-accent', on: { click: apply } }, isIndex ? '确认恢复自动跟踪' : '确认取消参考指数'),
+        h('button', { type: 'button', class: 'wd-btn', on: { click: () => { intent.value = explicitCode || 'auto'; holder.querySelector('.fund-restore-confirm')?.remove(); } } }, '取消')));
+    };
+    intent.addEventListener('change', () => {
+      if (intent.value === explicitCode) return;
+      if (intent.value === 'auto' && manual) selectIntent('auto', true); else selectIntent(intent.value);
+    });
+    const restore = h('button', { type: 'button', class: 'wd-btn', id: 'fundRestore-' + it.code, on: { click: () => selectIntent('auto', true) } }, isIndex ? '恢复自动跟踪' : '取消参考指数');
+    restore.dataset.hasExplicit = explicitCode ? 'true' : 'false';
+    restore.disabled = !manual || fundEditor.busy;
+    const wInput = h('input', { type: 'number', min: '0', step: 'any', inputmode: 'decimal', 'aria-label': name + ' 的相对权重', placeholder: '留空=等权' });
+    if (hasWeight(it)) wInput.value = String(it.weight);
+    wInput.disabled = fundEditor.busy;
+    wInput.addEventListener('input', () => {
+      const raw = wInput.value.trim();
+      if (raw === '') delete it.weight; else it.weight = Number(raw);
+      draftChanged();
+    });
+    row.append(h('label', { class: 'fund-weight-wrap' }, '权重', wInput), restore, h('button', {
+      type: 'button', class: 'wd-del', title: '从草稿移除', 'aria-label': '移除 ' + name, disabled: fundEditor.busy,
+      on: { click: () => { draft.splice(index, 1); draftChanged(); renderFundEditor(); } }
+    }, '×'));
+    row.append(h('div', { class: 'fund-row-intent', dataset: { fundCode: it.code, manual: manual ? 'true' : 'false' } }, h('p', null, intentFact), intent));
+    row.append(h('div', { class: 'fund-row-intent fund-readonly-resolve' }, r && r.status === 'unsupported' ? '此基金不参与聚合；可在上方主动指定受支持的参考指数。' : r && r.status === 'degraded' ? '元数据未确认；即使保留显式指数也仅展示，保存后可按提示刷新核对。' : '展示解析仅用于对照，不写回草稿。'));
+    list.append(row);
+  });
+  if (focused) $(focused)?.focus({ preventScroll: true });
+  if (scrollTop) { const body = $('fundEditDrawer').querySelector('.wd-body'); if (body) body.scrollTop = scrollTop; }
+}
+
+function renderFundPreview() {
+  const box = $('fundPreview');
+  const info = fundEditor.preview;
+  if (!info) { box.hidden = true; box.classList.add('hidden'); return; }
+  $('fundPreviewName').textContent = info.name + '（' + info.code + '）· ' + info.type + ' · 识别结果只用于预选展示，不写入配置';
+  const sel = $('fundIndexSel');
+  sel.replaceChildren();
+  const indexFund = info.kind === 'index';
+  sel.append(h('option', { value: 'auto' }, indexFund ? '自动跟踪（不写入参考指数）' : '不指定参考指数（不入指数聚合）'));
+  fundEditor.indexes.forEach((ix) => sel.append(h('option', { value: ix.code }, (indexFund ? '显式跟踪指定指数 ' : '显式参考指数 ') + ix.name + '（' + ix.code + '）')));
+  sel.value = 'auto';
+  box.hidden = false;
+  box.classList.remove('hidden');
+}
+
+function resetFundPreview() {
+  fundEditor.preview = null;
+  $('fundWeightInput').value = '';
+  renderFundPreview();
+}
+
+function adoptConfig(data, recovery = false) {
+  const cfg = data && data.config;
+  if (!cfg || !Array.isArray(cfg.funds) || typeof data.config_revision !== 'string' || !data.config_revision) throw new Error('配置读取响应缺失 funds 或 config_revision；未写入任何空草稿');
+  fundEditor.config = JSON.parse(JSON.stringify(cfg));
+  fundEditor.config.version = 1;
+  fundEditor.revision = data.config_revision;
+  fundEditor.draft = fundEditor.config.funds.map((f) => ({ ...f }));
+  fundEditor.snapshotBase = fundEditor.draft.map((f) => ({ ...f }));
+  fundEditor.snapshot = JSON.stringify(fundEditor.draft);
+  fundEditor.indexes = Array.isArray(data.indexes) ? data.indexes : [];
+  fundEditor.resolution = new Map((Array.isArray(data.resolution) ? data.resolution : []).filter((r) => r && r.code).map((r) => [r.code, r]));
+  fundEditor.remote = null;
+  resetFundPreview();
+  setDraftState(recovery ? 'dirty' : 'idle', recovery ? '已重新读取最新配置作为当前草稿基线，未自动保存。' : '');
+  renderFundEditor();
+}
+
+async function loadEditableConfig() {
+  const seq = ++fundEditor.loadSeq;
+  editorMsg('', false);
+  fundEditor.draft = [];
+  $('fundEditList').replaceChildren(h('p', null, '配置读取中…'));
+  $('configRevisionLabel')?.remove();
+  $('fundEditEmpty').hidden = true;
+  setDraftState('loading');
+  editorSummary();
+  try {
+    const data = await request(API + '/config', { method: 'GET' }, 15000);
+    if (seq !== fundEditor.loadSeq) return;
+    adoptConfig(data, false);
+  } catch (err) {
+    if (seq !== fundEditor.loadSeq) return;
+    fundEditor.draft = [];
+    $('fundEditList').replaceChildren();
+    $('fundEditEmpty').hidden = true;
+    setDraftState('load_failed', '配置读取失败：' + (err.message || '未取得有效响应') + '。草稿区禁用保存，不以空草稿或旧版本覆盖；可重试或复制/导出草稿。请先检查原文件。');
+    $('fundEditStatus').append(h('div', { class: 'fund-editor-actions' }, h('button', { type: 'button', class: 'wd-btn', id: 'fundReloadBtn', on: { click: () => loadEditableConfig() } }, '重试读取配置')));
+    editorSummary();
+  }
+}
+
+function sameValue(a, b) { return JSON.stringify(a ?? null) === JSON.stringify(b ?? null); }
+function policyEqual(a, b) { return JSON.stringify(a ?? null) === JSON.stringify(b ?? null) || JSON.stringify((a ?? null) && typeof a === 'object' && !Array.isArray(a) && Object.keys(a).length === 0 ? null : a ?? null) === JSON.stringify(b ?? null); }
+
+
+function renderDiff(before, next) {
+  const base = before, remote = next;
+  const since = (list, code) => list.find((f) => f.code === code) || null;
+  const changedCodes = [...new Set([...base, ...remote].map((f) => f.code))].filter((code) => !sameValue(since(base, code), since(remote, code)));
+  const draftView = h('details', { class: 'fund-editor-diff', open: true },
+    h('summary', null, '本地草稿（未保存）'),
+    h('div', { class: 'lt-sr', id: 'draftPreserved' }, JSON.stringify(fundEditor.draft)),
+    fundEditor.draft.map((f) => h('p', null, JSON.stringify(f))));
+  return h('div', { class: 'fund-editor-diff', role: 'group', 'aria-label': '服务端变更差异', dataset: { draftCopy: JSON.stringify(fundEditor.draft) } },
+    h('strong', null, '并发冲突：服务端已更新，您的草稿与版本均未改变。'),
+    h('p', null, '请核对下列服务端改动与本地草稿；最新的值尚未应用。重新读取会丢弃草稿，须明确确认；合并须逐项选择，未自动保存。'),
+    h('p', { class: 'lt-judge-method-id' }, '当前保留原修订号 ' + fundEditor.revision + ' · 最新响应 ' + (fundEditor.remote && fundEditor.remote.revision || '未返回')),
+    h('dl', null, ...changedCodes.map((code) => h('div', null, h('dt', null, code),
+      h('dd', null, h('strong', null, '打开时基线：'), h('pre', null, JSON.stringify(since(base, code))), h('strong', null, '最新快照：'), h('pre', null, JSON.stringify(since(remote, code))))))),
+    draftView,
+    h('div', { class: 'fund-editor-actions' },
+      h('button', { type: 'button', class: 'wd-btn', id: 'fundReloadDiscardBtn', disabled: fundEditor.busy, on: { click: () => confirmReloadNewest() } }, '重新读取最新配置（确认后丢弃草稿）'),
+      h('button', { type: 'button', class: 'wd-btn', on: { click: () => $('fundExportBtn').click() } }, '复制或导出草稿')));
+}
+
+function confirmReloadNewest() {
+  if (fundEditor.busy) return;
+  $('fundReloadDiscardBtn').disabled = true;
+  $('fundEditList').append(h('div', { class: 'fund-editor-diff', role: 'alert' }, h('strong', null, '确认丢弃未保存的草稿？'),
+    h('p', null, '请先导出或复制另一份修改。确认后重新读取服务端配置，不自动保存。'),
+    h('div', { class: 'fund-editor-actions' },
+      h('button', { type: 'button', class: 'wd-btn', id: 'fundCancelDiscardBtn', on: { click: () => { setConflictView(); editorStatus('已取消重新读取，草稿未变。', 'is-run'); } } }, '取消，保留草稿'),
+      h('button', { type: 'button', class: 'wd-btn', id: 'fundConfirmDiscardBtn', on: { click: () => { fundEditor.busy = true; loadEditableConfig(); } } }, '确认丢弃当前草稿并读取最新配置'))));
+}
+
+function mergeFundRows(base, local, latest, choices) {
+  const result = [];
+  let unresolved = false;
+  for (const row of local) {
+    const code = row.code;
+    const original = base.find((f) => f.code === code);
+    const upper = latest.find((f) => f.code === code);
+    if (original && !sameValue(row, original)) {
+      if (!upper || sameValue(row, upper)) { result.push(row); continue; }
+      const pick = choices.get(code);
+      if (pick === 'local') result.push(row); else if (pick === 'remote') result.push(upper); else { unresolved = true; if (!result.some((x) => x.code === code)) result.push(row); }
+    } else if (!original || (!upper ? !sameValue(original, upper) && !choices.has(code) : !sameValue(original, upper))) {
+      if (upper) result.push(upper); else { unresolved = true; result.push(row); }
+    } else if (upper && choices.get(code) === 'remote') result.push(upper);
+  }
+  for (const row of latest) if (!local.some((f) => f.code === row.code) && !base.some((f) => sameValue(f, row))) result.push(row);
+  return { result, unresolved };
+}
+
+function renderMerge(latest) {
+  const base = fundEditor.snapshotBase || [], local = fundEditor.draft;
+  const codes = [...new Set([...base, ...local, ...latest].map((r) => r.code))];
+  const choices = new Map();
+  const rows = [];
+  for (const code of codes) {
+    const triple = [base, local, latest].map((list) => list.find((f) => f.code === code) || null);
+    if (sameValue(triple[1], triple[2]) || sameValue(triple[0], triple[1])) continue;
+    const select = h('select', { id: 'mergeChoice' + code, 'aria-label': code + ' 的冲突合并选项', on: { change: (ev) => choices.set(code, ev.target.value) } });
+    select.append(h('option', { value: 'default' }, '请选择（保持未合并）'));
+    select.append(h('option', { value: 'local' }, '采用本地草稿 ' + code));
+    select.append(h('option', { value: 'remote' }, '采用最新快照 ' + code));
+    select.disabled = fundEditor.busy;
+    rows.push(h('dt', null, code));
+    for (const [i, f] of triple.entries()) rows.push(h('dd', null, h('strong', null, ['打开时基线 ', '本地草稿 ', '最新快照 '][i]), h('pre', null, JSON.stringify(f || null))));
+    rows.push(h('dd', null, select));
+  }
+  const policyDiff = !policyEqual(fundEditor.config?.policy, latest.policy);
+  const rendered = h('div', { class: 'fund-editor-diff', role: 'group', 'aria-label': '三份配置对照与显式合并' },
+    h('strong', null, '已重新读取最新配置：逐项选择保留值再应用'),
+    h('p', null, '对比打开时基线、本地草稿及最新快照。整项冲突须显式选择，未选择不应用；应用仅改本地草稿，仍须主动保存。若改动同时涉及新增、移除或规则字段，请导出后人工核对。'),
+    h('dl', null, ...rows),
+    policyDiff ? h('div', { class: 'lt-inline-warn' }, 'policy 变化不能在基金表单无损合并；当前仅对照，未改本地规则值。') : null,
+    h('div', { class: 'fund-editor-actions' },
+      h('button', { type: 'button', class: 'wd-btn wd-btn-accent', id: 'fundApplyMergeBtn', on: { click: () => applyMerge(latest, choices) } }, '应用显式合并到草稿'),
+      h('button', { type: 'button', class: 'wd-btn', on: { click: () => { setConflictView(); editorStatus('返回冲突概览，原草稿与版本不变。', 'is-run'); } } }, '返回冲突概览'),
+      h('button', { type: 'button', class: 'wd-btn', on: { click: () => $('fundExportBtn').click() } }, '导出草稿'))
+  );
+  $('fundEditList').replaceChildren(rendered);
+  $('fundAuditBtn').style.display = 'none';
+}
+
+function applyMerge(latest, choices) {
+  const base = fundEditor.snapshotBase || [], local = fundEditor.draft;
+  if (!policyEqual(fundEditor.config?.policy, latest.policy ?? fundEditor.config?.policy)) {
+    editorStatus('policy 同时变化，本表单不自动合并规则；请导出本地草稿人工核对。当前草稿与版本未改。', 'is-err');
+    return;
+  }
+  const changed = new Map(local.filter((r) => !sameValue(r, base.find((b) => b.code === r.code) || null)).map((r) => [r.code, r]));
+  const addedRemote = latest.filter((f) => !base.some((b) => sameValue(b, f)) && !changed.has(f.code));
+  const removedLocal = local.filter((f) => !latest.some((x) => x.code === f.code));
+  const onlyFieldConflicts = addedRemote.length === 0 && removedLocal.length === 0 && latest.every((f) => local.some((x) => x.code === f.code));
+  if (!onlyFieldConflicts) {
+    const message='最新快照新增或移除了基金，只能在字段对照基础上人工核对；本地草稿与版本保留，请复制导出后人工确认，或明确丢弃后重新读取。';
+    editorStatus(message, 'is-err');
+    if ($('fundEditList').querySelector('.fund-editor-diff')) $('fundEditList').querySelector('.fund-editor-diff').dataset.draftCopy = JSON.stringify(fundEditor.draft);
+    return;
+  }
+  const merged = mergeFundRows(base, local, latest, choices);
+  if (merged.unresolved) { editorStatus('仍有未选择的冲突项，未改本地草稿。请逐项选择并重新应用，不静默覆盖。', 'is-err'); return; }
+  fundEditor.revision = latest.revision;
+  fundEditor.draft = merged.result;
+  fundEditor.snapshot = JSON.stringify(merged.result);
+  fundEditor.snapshotBase = merged.result.map((f) => ({ ...f }));
+  fundEditor.config = { version: 1, funds: merged.result.map((f) => ({ ...f })) };
+  if (latest.policy && typeof latest.policy === 'object') fundEditor.config.policy = JSON.parse(JSON.stringify(latest.policy));
+  fundEditor.remote = null;
+  renderFundEditor();
+  setDraftState('dirty', '已按显式选择将对齐后的合并值列为待保存草稿（尚未提交），请最后核对并主动保存。');
+}
+
+async function fetchNewestConfig() {
+  if (fundEditor.busy) return;
+  editorStatus('正在重新读取最新配置（草稿仍保留）…', 'is-run');
+  try {
+    const data = await request(API + '/config', { method: 'GET' }, 15000);
+    const cfg = data && data.config;
+    if (!cfg || !Array.isArray(cfg.funds) || typeof data.config_revision !== 'string' || !data.config_revision) throw new Error('最新读取未返回可用配置和版本');
+    fundEditor.remote = { funds: cfg.funds, policy: cfg.policy, revision: data.config_revision };
+    fundEditor.indexes = Array.isArray(data.indexes) ? data.indexes : fundEditor.indexes;
+    fundEditor.resolution = new Map((Array.isArray(data.resolution) ? data.resolution : []).filter((r) => r && r.code).map((r) => [r.code, r]));
+    editorStatus('已读取最新版本供三份对照，仅明确选择字段时才更新本地草稿；未保存。', 'is-run');
+    renderMerge(cfg.funds);
+  } catch (err) {
+    $('fundEditList').replaceChildren(h('div', { class: 'fund-editor-diff' }, h('strong', null, '重新读取失败；请核对原文件后重试，草稿未变。'), h('p', null, '上次冲突差异仍保留快照。'), h('button', { type: 'button', class: 'wd-btn', on: { click: () => fetchNewestConfig() } }, '重试读取最新配置')));
+    editorStatus('重新读取最新配置失败：' + (err.message || '未知错误') + '。原草稿未变，可复制或导出。请在修复原文件后重试。', 'is-err');
+  }
+}
+
+function setConflictView() {
+  setDraftState('conflict');
+  const latest = fundEditor.remote;
+  $('fundEditList').replaceChildren(renderDiff(fundEditor.snapshotBase || [], latest ? latest.funds : []));
+  if ($('fundAuditBtn')) $('fundAuditBtn').style.display = latest ? '' : 'none';
+  editorSummary();
+}
+
+function openFundEditor() {
+  if (state.write.writable !== true) { showToast('当前入口只读，无法打开编辑；检查顶部写模式与部署配置。', 'info', 6000); return; }
+  if (state.refreshing) { showToast('正在刷新长期数据，请稍候再编辑持仓。', 'info', 5000); return; }
+  if (fundEditor.open) return;
+  fundEditor.open = true;
+  $('fundAuditBtn').style.display = 'none';
+  $('fundEditEmpty').hidden = true;
+  $('fundCodeInput').value = '';
+  editorMsg('', false);
+  editorStatus('', '');
+  $('fundAuditBtn').style.display = 'none';
+  $('fundEditMask').classList.remove('hidden');
+  $('fundEditDrawer').classList.remove('hidden');
+  $('fundEditDrawer').setAttribute('aria-hidden', 'false');
+  renderFundEditor();
+  loadEditableConfig();
+}
+
+function closeFundEditor() {
+  if (fundEditor.busy === true || pendingWrite.action || sessionPromise) return;
+  if (fundEditor.open && editorDirty() && !window.confirm('草稿尚未保存，确认关闭并放弃本次页内草稿？可先取消并复制或导出。')) return;
+  fundEditor.open = false;
+  $('fundEditMask').classList.add('hidden');
+  $('fundEditDrawer').classList.add('hidden');
+  $('fundEditDrawer').setAttribute('aria-hidden', 'true');
+  fundEditor.preview = null;
+}
+
+async function lookupFundForEditor() {
+  const input = $('fundCodeInput');
+  const code = (input.value || '').replace(/\D/g, '');
+  input.value = code;
+  if (!/^\d{6}$/.test(code)) { editorMsg('请输入 6 位基金代码', true); return; }
+  if (fundEditor.draft.some((f) => f.code === code)) { editorMsg('该基金已在持仓名单中，可直接修改权重或移除', true); return; }
+  resetFundPreview();
+  editorMsg('正在查询基金信息…', false);
+  $('fundLookupBtn').disabled = true;
+  try {
+    const info = await request(API + '/fund_lookup?code=' + encodeURIComponent(code), { method: 'GET' }, 30000);
+    fundEditor.preview = info;
+    if (fundEditor.draft.some(hasWeight)) $('fundWeightInput').value = '10';
+    renderFundPreview();
+    const hint = info.index_code ? ' 自动识别 ' + info.index_code + ' 只用于预选展示，未写入草稿。' : '';
+    editorMsg((info.kind === 'index' ? '指数型基金：可选自动跟踪或显式指定指数。' : info.kind === 'active' ? '主动基金：不指定参考指数时不计入指数聚合；也可主动指定参考指数代理。' : '类型未确认：可不指定参考指数，或显式指定。') + hint, false);
+  } catch (err) {
+    fundEditor.preview = null;
+    renderFundPreview();
+    editorMsg('查询失败：' + (err.message || '未知错误'), true);
+  } finally { $('fundLookupBtn').disabled = fundEditor.busy; }
+}
+
+function addLookupToDraft() {
+  const info = fundEditor.preview;
+  if (!info) { editorMsg('请先输入代码并查询', true); return; }
+  const rawW = $('fundWeightInput').value.trim();
+  const weight = rawW === '' ? null : Number(rawW);
+  if (weight !== null && (!Number.isFinite(weight) || weight <= 0)) { editorMsg('权重必须是正数，或全部留空按等权', true); return; }
+  if (fundEditor.draft.some((f) => f.code === info.code)) { editorMsg('该基金代码已在草稿中', true); return; }
+  const anyFilled = fundEditor.draft.some(hasWeight);
+  if (weight !== null && fundEditor.draft.some((f) => !hasWeight(f))) editorMsg('现有基金有留空权重：请全部留空按等权，或为每只都填写正数权重', true);
+  else if (weight === null && anyFilled) editorMsg('现有基金已填写权重：请为新基金也填写一个正数权重', true);
+  else {
+    const item = { code: info.code, _type: info.type, _kind: info.kind };
+    if (info.type && !info.type.includes('指数型-股票')) { item.name = info.name; delete item._kind; }
+    const chosen = $('fundIndexSel').value;
+    if (chosen && chosen !== 'auto') item.index_code = chosen;
+    if (weight !== null) item.weight = weight;
+    fundEditor.draft.push(item);
+    renderFundEditor(); $('fundCodeInput').value = ''; resetFundPreview();
+    editorMsg(chosen === 'auto' || !chosen ? '已加入草稿（不写参考指数，自动展示为只读）。保存后以后台解析为准。' : '已加入草稿（显式指数）。核对并主动保存。', false);
+  }
+}
+
+function resetFundEditor() {
+  if (fundEditor.busy || ['loading', 'load_failed', 'conflict', 'saving'].includes(fundEditor.state) || !fundEditor.snapshot) return;
+  const latest = fundEditor.remote && fundEditor.remote.revision === fundEditor.revision ? fundEditor.remote : null;
+  fundEditor.draft = JSON.parse(JSON.stringify(latest && latest.funds.length ? latest.funds : JSON.parse(fundEditor.snapshot)));
+  if (latest) { fundEditor.snapshotBase = fundEditor.draft.map((f) => ({ ...f })); fundEditor.snapshot = JSON.stringify(fundEditor.draft); fundEditor.remote = null; }
+  $('fundCodeInput').value = ''; resetFundPreview();
+  renderFundEditor();
+  editorBusy(false);
+  editorStatus('已恢复本次读取的草稿基线；配置修订号不变。', 'is-run');
+}
+
+function editorCopyOrExport(exportFile) {
+  const text = JSON.stringify(editorPayload(), null, 2) + '\n';
+  if (exportFile) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+    const a = h('a', { href: url, download: 'funds-draft-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json' });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    editorMsg('草稿已导出为独立副本，可用于人工核对；不会更改配置文件。', false);
+    return;
+  }
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => editorMsg('草稿副本已复制到剪贴板，未保存到配置文件。', false), () => editorMsg('复制失败，可使用导出草稿', true));
+  else editorMsg('当前浏览器不可写剪贴板，请使用「导出草稿」', true);
+}
+
+async function saveFundEditor() {
+  if (fundEditor.busy) return;
+  if (!state.write.writable) { setDraftState(fundEditor.state, '当前只读且未保存，草稿保留；可导出或复制，核对写策略与部署。'); return; }
+  if (!fundEditor.open || ['loading', 'load_failed', 'saving', 'conflict'].includes(fundEditor.state)) return;
+  if (state.refreshing || state.loading) { editorStatus('数据正在刷新或加载，请完成后再保存。草稿保留。', 'is-err'); return; }
+  const draftBeforeAuth = JSON.stringify(fundEditor.draft);
+  const draft = fundEditor.draft;
+  if (!draft.length) { setDraftState('invalid', '至少保留一只基金；草稿保留以便继续编辑。'); return; }
+  const weights = draft.map((f) => f.weight);
+  const allBlank = weights.every((w) => w === null || w === undefined || w === '');
+  if (!allBlank && !weights.every((w) => typeof w === 'number' && Number.isFinite(w) && w > 0)) { setDraftState('invalid', '权重必须每只都填正数；或全部留空按等权。草稿保留。'); return; }
+  if (state.write.policy === 'trusted_proxy' && !state.write.session) {
+    pendingWrite.action = 'save';
+    pendingWrite.retry = true;
+    await ensureWriteSession(true);
+    return;
+  }
+  if (!(await ensureWriteSession())) return;
+  if (!fundEditor.revision || !fundEditor.open) return;
+  const authTicket = pendingWrite.ticket;
+  const before = JSON.stringify(editorPayload());
+  const priorBase = JSON.stringify(fundEditor.snapshotBase);
+  const resultMode = fundEditor.resolution;
+  const previousState = fundEditor.state;
+  $('fundAuditBtn').style.display = 'none';
+  setDraftState('saving', '正在保存持仓配置…');
+  try {
+    const response = await request(API + '/config', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...writeHeaders() },
+      body: JSON.stringify({ config_revision: fundEditor.revision, config: editorPayload() })
+    }, 20000);
+    if (!response || response.ok !== true || typeof response.config_revision !== 'string' || !response.config_revision || !response.config || !Array.isArray(response.config.funds)) throw new Error('保存响应缺失新版本或配置，请重新读取核对');
+    fundEditor.revision = response.config_revision;
+    fundEditor.config = response.config;
+    fundEditor.draft = response.config.funds.map((f) => ({ ...f }));
+    fundEditor.snapshotBase = fundEditor.draft.map((f) => ({ ...f }));
+    fundEditor.snapshot = JSON.stringify(fundEditor.draft);
+    renderFundEditor();
+    const freshText = '配置已保存，版本已更新为 ' + response.config_revision + '。刷新长期数据是独立操作，不会自动触发。';
+    $('fundAuditBtn').style.display = 'none';
+    setDraftState('saved', freshText);
+    if (pendingWrite.action === 'save') { pendingWrite.action = null; pendingWrite.auth = false; pendingWrite.retry = false; }
+    editorMsg('保存已确认；可点「刷新长期数据」获取新读数。', false);
+  } catch (err) {
+    if (!fundEditor.open || authTicket !== pendingWrite.ticket) return;
+    if ((err.status === 401 || err.status === 403) && JSON.stringify(fundEditor.draft) === draftBeforeAuth) {
+      setDraftState(previousState, '写入未获授权，草稿与版本保留；请重新验证后再保存。');
+      pendingWrite.action = 'save';
+      pendingWrite.retry = true;
+      if (writeModeUnavailable() === '') return;
+    } else if (err.status === 409 && JSON.stringify(editorPayload()) === before) {
+      const p = err.payload && typeof err.payload === 'object' ? err.payload : {};
+      const latest = p.config && Array.isArray(p.config.funds) ? { funds: p.config.funds, policy: p.config.policy, revision: p.config_revision || null } : null;
+      fundEditor.remote = latest;
+      if (JSON.stringify(fundEditor.snapshotBase) !== priorBase || fundEditor.resolution !== resultMode) {
+        editorStatus('草稿未变但基线和解析已有更新；请人工核对最新版本后重新读取或导出。', 'is-run');
+        setDraftState('conflict');
+        return;
+      }
+      setConflictView();
+      editorStatus('版本冲突（409）：' + (err.code === 'CONFIG_REVISION_REQUIRED' ? '缺少或无效的配置修订号。' : '配置在打开后已被修改。') + '草稿尚未保存。请先核对差异；重新读取或人工合并后再提交。', 'is-err');
+    } else {
+      if (pendingWrite.action === 'save') { pendingWrite.action = null; pendingWrite.auth = false; pendingWrite.retry = false; }
+      setDraftState(err.status === 422 ? 'invalid' : previousState, '保存失败：' + writeFailure(err) + (err.status === 422 ? ' 服务端校验未通过，原配置未改；草稿与版本保留。' : ' 草稿与版本保留，核对后可重试或导出。'));
+    }
+  }
+}
 
 function bindEvents() {
   $('refreshBtn').addEventListener('click', startRefresh);
-  $('retryBtn').addEventListener('click', () => {
-    loadOverview();
-  });
-  $('themeToggle').addEventListener('click', cycleTheme);
-  window.addEventListener('resize', () => {
-    if (state.proxyChart) {
-      try {
-        state.proxyChart.resize();
-      } catch (e) {
-        /* ignore resize failure */
-      }
+  $('editFundsBtn').addEventListener('click', openFundEditor);
+  $('fundEditClose').addEventListener('click', closeFundEditor);
+  $('fundEditMask').addEventListener('click', closeFundEditor);
+  $('fundLookupBtn').addEventListener('click', lookupFundForEditor);
+  $('fundCodeInput').addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); lookupFundForEditor(); } });
+  $('fundAddBtn').addEventListener('click', addLookupToDraft);
+  $('fundResetBtn').addEventListener('click', resetFundEditor);
+  $('fundSaveBtn').addEventListener('click', saveFundEditor);
+  $('fundExportBtn').addEventListener('click', () => editorCopyOrExport(true));
+  $('fundCopyBtn').addEventListener('click', () => editorCopyOrExport(false));
+  $('fundAuditBtn').addEventListener('click', fetchNewestConfig);
+  $('writeAuthCancel').addEventListener('click', () => {
+    if (sessionPromise) return;
+    const cancelledAction = pendingWrite.action;
+    pendingWrite.action = null; pendingWrite.auth = false; pendingWrite.retry = false;
+    state.write.session = null; state.write.password = null; renderWriteMode(); closeWriteAuth();
+    if (fundEditor.open) {
+      editorStatus('已取消验证；草稿与版本未变，仍可导出或重试。', 'is-run');
+    } else {
+      showToast(cancelledAction === 'refresh' ? '已取消验证，未执行刷新。' : '已取消验证，未执行写操作。', 'info', 5000);
     }
   });
+  $('writeAuthContinue').addEventListener('click', () => retryPendingWrite(false, !state.write.session));
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && fundEditor.open) closeFundEditor(); });
+  $('retryBtn').addEventListener('click', () => {
+    beginReload((err) => {
+      if (!$('fundEditDrawer').classList.contains('hidden')) showError(err);
+      else {
+        showToast('重新加载失败：' + (err && err.message ? err.message : '未知错误') + '。仍显示上次成功读取的数据；现有草稿保留。', 'error', 9000);
+      }
+    });
+  });
+  window.addEventListener('resize', () => { if (state.proxyChart) { try { state.proxyChart.resize(); } catch (e) { /* best effort resize */ } } });
 }
 
 initTheme();
 bindEvents();
-loadOverview();
+renderWriteMode();
+loadWriteMode().then(loadOverview);
+export { flowPresentation, summarizeFlow, policySummary, mergeFundRows };

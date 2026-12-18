@@ -1,21 +1,12 @@
-# 一条命令启动：docker compose up -d --build
-#
-# 不需要预先创建 .env、不需要先生成口令哈希、不需要事先有数据库：
-#   - 口令：caddy 启动时用 BASIC_AUTH_PASSWORD 现算哈希（默认 etf-dashboard，请改）
-#   - 数据：app 容器首次启动自动采集一次（约 45 秒）
-#   - 暴露：默认只映射 8080（纯 HTTP），避免与本机 80/443 上的其它站点冲突
-#
-# 想换成域名 + 自动 HTTPS：在 deploy/.env 里写 SITE_ADDRESS=你的域名，并取消下面
-# caddy 的 80/443 端口注释。
-#
-# 用 GHCR 上已发布的镜像（不本地构建）：
-#   ET_IMAGE=ghcr.io/sulele89757/etf-dashbord ET_TAG=latest docker compose pull app collector
-#   ET_IMAGE=ghcr.io/sulele89757/etf-dashbord ET_TAG=latest docker compose up -d --no-build
+# 启动：docker compose up -d --build（首次由 pwsh deploy/up.ps1 或 sh deploy/up.sh 生成代理安全配置）
+# 必须提供 BASIC_AUTH_PASSWORD（至少 8 位强随机）；缺入口口令、过短、旧公开默认口令或缺少内部令牌时 Caddy 拒绝启动。
+# data/ 持久化业务库；config/ 保持目录 RW（自选、长期台个人配置由 app 写，不自动创建 funds.json）。
+# compose 默认写策略 off；trusted_proxy 需 LONGTERM_WRITE_PASSWORD / LONGTERM_PROXY_TOKEN / LONGTERM_TRUSTED_PROXY_IPS。
+# 默认只映射宿主机 8080（HTTP），域名为 SITE_ADDRESS + 映射 80/443；app 8770 仅内网可达。
 name: etf-dashboard
 
 services:
   app:
-    # 本地 --build 时构建并打成这个名字；设了 ET_IMAGE/ET_TAG 则直接使用远端镜像
     image: ${ET_IMAGE:-etf-dashboard}:${ET_TAG:-latest}
     build:
       context: ..
@@ -24,10 +15,15 @@ services:
     restart: unless-stopped
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      # 默认只读；长期台会话和源地址校验都在应用执行，不与入口 BasicAuth 共用口令。
+      LONGTERM_WRITE_POLICY: ${LONGTERM_WRITE_POLICY:-off}
+      LONGTERM_WRITE_PASSWORD: ${LONGTERM_WRITE_PASSWORD:-}
+      LONGTERM_TRUSTED_PROXY_IPS: ${LONGTERM_TRUSTED_PROXY_IPS:-}
+      LONGTERM_PROXY_TOKEN: ${LONGTERM_PROXY_TOKEN:-}
     volumes:
-      # 数据库落宿主机，容器重建不丢数据
+      # 数据持久化；重建保留，备份见 scripts/backup_db.py。
       - ../data:/app/data
-      # 自选名单（config/watchlist.json）落宿主机，面板「自选管理」写入后持久化
+      # 挂载目录 RW，不加 :ro；长期台保存、自选写入、overview 缓存都落盘。
       - ../config:/app/config
     expose:
       - "8770"
@@ -38,7 +34,7 @@ services:
       retries: 5
       start_period: 90s
 
-  # 交易时段每 5 分钟重采集一次；采集失败会保留旧库，不会把页面打空
+  # 交易时段每 5 分钟重采集一次；采集失败保留旧库，不会把页面打空
   collector:
     image: ${ET_IMAGE:-etf-dashboard}:${ET_TAG:-latest}
     build:
@@ -81,21 +77,44 @@ services:
       # - "80:80"
       # - "443:443"
     environment:
-      # 留空则用 :8080（HTTP）；写域名则自动申请证书
       SITE_ADDRESS: ${SITE_ADDRESS:-:8080}
       BASIC_AUTH_USER: ${BASIC_AUTH_USER:-viewer}
-      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-etf-dashboard}
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-}
+      # 由 compose 注入到内部反代，未设则拒绝启动，不下发给浏览器。
+      LONGTERM_PROXY_TOKEN: ${LONGTERM_PROXY_TOKEN:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    # 启动时把明文口令现算成哈希，交给 Caddyfile 使用（省掉手工生成哈希这一步）
+    networks:
+      internal:
+        ipv4_address: ${ETF_TRUSTED_PROXY_IP:-172.18.0.1}
+    # 明文口令只作进程内计算/环境交付，不回显；Caddyfile 只引用 placeholder 或哈希。
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        if [ -z "$${BASIC_AUTH_PASSWORD:-}" ]; then
+          echo "[caddy] 错误：未设置 BASIC_AUTH_PASSWORD，已拒绝启动。请在 deploy/.env 设置至少 8 位的强随机口令（可运行 pwsh deploy/up.ps1 或 sh deploy/up.sh 自动生成），然后重新 docker compose up -d。" >&2
+          exit 1
+        fi
+        if [ "$$BASIC_AUTH_PASSWORD" = "etf-dashboard" ] || [ "$${#BASIC_AUTH_PASSWORD}" -lt 8 ]; then
+          echo "[caddy] 错误：BASIC_AUTH_PASSWORD 仍是已公开的旧默认口令或少于 8 位，已拒绝启动。请在 deploy/.env 改为随机强口令后重新 docker compose up -d（迁移说明见 README）。" >&2
+          exit 1
+        fi
+        if [ -z "$${LONGTERM_PROXY_TOKEN:-}" ]; then
+          echo "[caddy] 错误：未设置 LONGTERM_PROXY_TOKEN，已拒绝启动。请在 deploy/.env 配置与 app 相同的随机值；写口令另行配置。" >&2
+          exit 1
+        fi
         export BASIC_AUTH_HASH="$$(caddy hash-password --plaintext "$$BASIC_AUTH_PASSWORD")"
         exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
 
 volumes:
   caddy_data:
   caddy_config:
+
+networks:
+  internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${ETF_TRUSTED_PROXY_SUBNET:-172.18.0.0/16}

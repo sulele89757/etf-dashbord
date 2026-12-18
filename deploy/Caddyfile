@@ -1,11 +1,17 @@
 # Caddy 站点配置
 #
 # 两条使用路径：
-# 1) 默认（SITE_ADDRESS=:8080）→ 纯 HTTP，浏览器直接访问 http://主机:8080
+# 1) 默认（SITE_ADDRESS=:8080）→ 纯 HTTP；deploy compose 访问 http://主机:8080，
+#    独立单文件 compose 访问 http://主机:18880（宿主机 18880 映射到容器 8080）
 # 2) SITE_ADDRESS=你的域名 + 映射 80/443 → 自动申请 Let's Encrypt 证书，走 HTTPS
 #
 # BasicAuth 的哈希不写在这里：compose 里 caddy 启动时会用 BASIC_AUTH_PASSWORD
 # 现算哈希并导出成环境变量 BASIC_AUTH_HASH，下面直接引用。
+# 启动命令会先校验口令：未设置、少于 8 位或仍是已公开的旧默认口令时拒绝启动，
+# 不会回退到任何公开默认口令。
+# 应用负责长期台写权限与会话。Caddy 仅在 /api/longterm* 注入内部令牌，入口客户端不能自带同名头；
+# 写口令/写会话头由长期台路径透传给应用校验，其他路径剥离，避免被无关接口读取。
+# 不依靠 X-Forwarded-For、Origin 或 Referer 区分写权限。两份配置按相同语义维护。
 
 {$SITE_ADDRESS} {
 	encode gzip zstd
@@ -14,15 +20,30 @@
 		{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
 	}
 
-	# 采集与接口都不需要长连接，关掉缓冲让刷新更快看到新数据
-	reverse_proxy app:8770 {
-		flush_interval -1
-	}
-
 	header {
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"
 		-Server
+	}
+
+	@longterm expression `{path}.startsWith('/api/longterm')`
+
+	handle @longterm {
+		# Caddy 的 set 会覆盖客户端伪造值；同一块里再 delete 同名头会抵消注入，故这里只 set。
+		# 写口令/写会话头必须透传供应用校验。
+		reverse_proxy app:8770 {
+			flush_interval -1
+			header_up X-Longterm-Proxy-Token "{$LONGTERM_PROXY_TOKEN}"
+		}
+	}
+
+	handle {
+		reverse_proxy app:8770 {
+			flush_interval -1
+			header_up -X-Longterm-Write-Password
+			header_up -X-Longterm-Write-Session
+			header_up -X-Longterm-Proxy-Token
+		}
 	}
 
 	log {

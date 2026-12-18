@@ -1,0 +1,12 @@
+{
+  "synthetic": true,
+  "description": "份额历史测试专用：人工构造的连续交易日静态快照与旧库样例，不对应生产数据库。",
+  "static_trade_date": "2026-12-14",
+  "static_committed": {
+    "588000": {"shares_yi": 100.0},
+    "588080": {"shares_yi": 200.0}
+  },
+  "retained_trade_date": "2026-12-16",
+  "missing_trade_date": "2026-12-15",
+  "empty_etf_code": "510300"
+}

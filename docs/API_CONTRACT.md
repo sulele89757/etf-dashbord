@@ -315,17 +315,17 @@
 
 | 项目 | 约定 |
 | --- | --- |
-| 前缀 | `/api/longterm`；GET 只读本地库 `data/dashboard.db`（SQLite `mode=ro`）与缓存 `data/longterm_market.json`，**不在请求中外呼** |
+| 前缀 | `/api/longterm`；GET 只读本地库 `data/dashboard.db`（SQLite `mode=ro`）与缓存 `data/longterm_market.json`，**不在请求中外呼**；`GET /api/longterm/fund_lookup` 是例外，读上游 F10，不改本地配置。保存/刷新按 §13.3/§13.6 写独立缓存或配置，不写业务数据库 |
 | 时间 | 日期 `YYYY-MM-DD`；时间戳 ISO 8601 带 `+08:00`（Asia/Shanghai） |
 | 单位 | 金额「亿元」2 位小数；权重/暴露/分位/股息率/ROE/回撤/波动率/收益率「%」（回撤为负值）；偏离与 ERP「pp」；PE/PB「倍」；指数点位「点」；`net_flow_yi` 正=净申购估算、负=净赎回估算 |
 | 缺省 | 数值字段无数据时返回 `null`，**不省略键**，并给 `status` / `missing` / `warnings`；前端不得把 null 显示成 0 |
 | 顶层公共字段 | `state`（`ready`｜`empty_config`）、`as_of`、`generated_at`、`disclaimer`、`sources[]`、`warnings[]` |
 | `warnings[]` 元素 | `{code, level: "info"|"warn"|"error", scope, message}`；同时会出现在对应模块对象的 `warnings[]` 中 |
 | `sources[]` 元素 | `{id, name, as_of}`；`id` ∈ `local_db` / `csindex_official` / `danjuan` / `eastmoney_f10` / `eastmoney_treasury` |
-| 状态枚举 | `ok` / `partial` / `degraded` / `unavailable` / `insufficient_history` / `stale` / `not_configured` / `not_evaluated` / `triggered`（及 `empty_config`、`empty`） |
-| 主要 warning code | `CONFIG_MISSING`、`CONFIG_EMPTY`、`METADATA_MISSING`、`METADATA_FALLBACK_LOCAL`、`INDEX_UNRESOLVED`、`FUND_TYPE_UNSUPPORTED`、`INDEX_FUND_PROXY_CALIBER`（info，场外 ETF 联接/普通指数/指数增强/LOF 按跟踪指数代理的口径说明）、`REFERENCE_INDEX_PROXY`（warn，主动基金手动参考指数以 `manual_proxy` 纳入）、`PROXY_INDEX_UNSUPPORTED`（warn，主动基金手动参考指数不在已支持映射内）、`ETF_PROXY_CALIBER`（info）、`ETF_PROXY_COVERAGE_PARTIAL`（warn）、`ETF_PROXY_UNAVAILABLE`（warn）、`ETF_PROXY_SAMPLE_SHORT`（info）、`ETF_PROXY_STALE`（warn）、`FUND_HOLDINGS_INVALID`（warn，基金重仓缓存值域异常已忽略）、`CACHE_MISSING`、`CACHE_STALE`、`CACHE_CONFIG_MISMATCH`、`VALUATION_UNAVAILABLE`、`VALUATION_PARTIAL`、`TREASURY_UNAVAILABLE`、`CONSTITUENTS_UNAVAILABLE`、`FUND_HOLDINGS_UNAVAILABLE`、`POLICY_PARTIAL_TARGETS`、`SHARE_SAMPLE_SHORT`、`SHARE_GAP_BRIDGED`、`SHARE_COVERAGE_PARTIAL`、`SHARE_STALE`、`HISTORY_INSUFFICIENT`、`RISK_HISTORY_SHORT`、`INDEX_DAILY_MISSING`、`PROXY_PARTIAL`、`DIVIDEND_PERCENTILE_UNAVAILABLE`、`TOPUP_THRESHOLD_MISSING` |
-| 缓存 | 进程内 30 s TTL；`config/funds.json`、`data/dashboard.db`（含 `-wal`）、`data/longterm_market.json` 任一 mtime 变化立即失效 |
-| 配置读取 | 每次请求按文件 mtime 读取最新 `config/funds.json`；文件不存在或 `funds: []` → 200 空态；JSON 语法/schema 错误 → 422 |
+| 状态枚举 | `ok` / `partial` / `degraded` / `unavailable` / `insufficient_history` / `stale` / `not_configured` / `not_evaluated` / `triggered`（及 `empty_config`、`empty`）；`judgment`：估值档位 `low|neutral|high|insufficient`、集中度 `normal|elevated|unevaluated`、复核 `increase_review|decrease_review|none|not_configured_target|insufficient_data` |
+| 主要 warning code | `CONFIG_MISSING`、`CONFIG_EMPTY`、`METADATA_MISSING`（warn，元数据不可信：缺有效简称或类型缺失/unknown，`mapping_mode=null`、不参与任何聚合）、`METADATA_FALLBACK_LOCAL`（info，本地池仅用于展示、不参与聚合）、`INDEX_UNRESOLVED`（warn，仅元数据可信的指数型基金跟踪标的无法归一）、`INDEX_UNSUPPORTED`（warn，解析/配置的指数代码不在规范注册表内，不纳入聚合、仅展示；替换旧 `PROXY_INDEX_UNSUPPORTED`）、`INDEX_OVERRIDE_IGNORED`（warn，元数据不可信时配置的 `index/index_code` 未生效仅展示）、`FUND_TYPE_UNSUPPORTED`、`INDEX_FUND_PROXY_CALIBER`（info，场外 ETF 联接/普通指数/指数增强/LOF 按跟踪指数代理的口径说明）、`REFERENCE_INDEX_PROXY`（warn，主动基金手动参考指数以 `manual_proxy` 纳入）、`ETF_PROXY_CALIBER`（info）、`ETF_PROXY_COVERAGE_PARTIAL`（warn）、`ETF_PROXY_UNAVAILABLE`（warn）、`ETF_PROXY_SAMPLE_SHORT`（info）、`ETF_PROXY_STALE`（warn）、`FUND_HOLDINGS_INVALID`（warn，基金重仓缓存值域异常已忽略）、`CACHE_MISSING`、`CACHE_STALE`、`CACHE_CONFIG_MISMATCH`、`CACHE_CARRIED`（warn，scope `cache`，部分数据源上次刷新失败、相关读数沿用旧缓存）、`JUDGMENT_COVERAGE_PARTIAL`（warn，scope `judgment:concentration`，仅集中度可评估且部分覆盖时）、`VALUATION_UNAVAILABLE`、`VALUATION_PARTIAL`、`TREASURY_UNAVAILABLE`、`CONSTITUENTS_UNAVAILABLE`、`FUND_HOLDINGS_UNAVAILABLE`、`POLICY_PARTIAL_TARGETS`、`SHARE_SAMPLE_SHORT`、`SHARE_GAP_BRIDGED`、`SHARE_COVERAGE_PARTIAL`、`SHARE_STALE`、`HISTORY_INSUFFICIENT`、`RISK_HISTORY_SHORT`、`INDEX_DAILY_MISSING`、`PROXY_PARTIAL`、`DIVIDEND_PERCENTILE_UNAVAILABLE`、`TOPUP_THRESHOLD_MISSING` |
+| 缓存 | 进程内 30 s TTL；`config/funds.json`、`data/dashboard.db`（含 `-wal`）、`data/longterm_market.json` 文件 mtime 变化会失效；应用修订及写缓存有显式失效，读取修订号按磁盘字节，不依赖 mtime 避免同秒漂移。缓存只是读模型，不影响用户保存的配置 |
+| 配置读取 | 每次请求读取最新 `config/funds.json`；文件不存在或 `funds: []` → 200 空态；JSON 语法/schema 错误 → 422。无索引覆盖字段即自动派生，手动字段只保存用户显式值（§13.6） |
 
 ### 13.2 GET /api/longterm/overview（别名 GET /api/longterm）
 
@@ -351,6 +351,7 @@
 | `risk` | object\|null | 回撤/风险；空配置为 `null` |
 | `flows` | object\|null | 阶段资金面；空配置为 `null` |
 | `discipline` | array | 用户自设规则状态；空配置为 `[]` |
+| `judgment` | object\|null | 判断支持（REVIEW_FIX_SPEC §1）：`disclaimer/method/thresholds/valuation/concentration/rebalance_review`；`ready` 恒为对象，`empty_config` 为 `null`（纯新增，不改旧字段） |
 
 #### 空配置响应（HTTP 200）
 
@@ -365,9 +366,12 @@
     {"code": "CONFIG_MISSING", "level": "info", "scope": "config", "message": "未找到 config/funds.json。请复制 config/funds.example.json 为 config/funds.json，填入基金代码后刷新长期数据。"}
   ],
   "config": {"path": "config/funds.json", "present": false, "weight_mode": null,
-             "policy": {"configured": false, "targets": [], "deviation_pp": null, "drawdown_review_pct": null}},
+             "policy": {"configured": false, "targets": [], "deviation_pp": null, "drawdown_review_pct": null,
+                        "valuation_low_pct": null, "valuation_high_pct": null, "duplicate_exposure_review_pct": null,
+                        "top1_review_pct": null, "top3_review_pct": null}},
   "meta": {"local_db_latest_trade_date": "2026-12-15"},
-  "funds": [], "exposure": null, "overlap": null, "valuation": [], "risk": null, "flows": null, "discipline": []
+  "funds": [], "exposure": null, "overlap": null, "valuation": [], "risk": null, "flows": null, "discipline": [],
+  "judgment": null
 }
 ```
 
@@ -388,13 +392,18 @@
       {"key": "000905", "index": "中证500", "index_code": "000905", "target_weight_pct": 20.0}
     ],
     "deviation_pp": 5.0,
-    "drawdown_review_pct": 15.0
+    "drawdown_review_pct": 15.0,
+    "valuation_low_pct": null,
+    "valuation_high_pct": null,
+    "duplicate_exposure_review_pct": null,
+    "top1_review_pct": null,
+    "top3_review_pct": null
   }
 }
 ```
 
 - `weight_mode`：`explicit`（全部条目显式提供 `weight`，按相对值归一化）｜`equal_default`（全部省略，等权）｜`null`（空配置）。
-- `policy.targets` 已按所给 key 归一化到合计 100%；`configured=false` 表示未设置任何自设规则（不填默认阈值）。
+- `policy.targets` 已按所给 key 归一化到合计 100%；`configured=true` 当 targets 非空，或 `deviation_pp`/`drawdown_review_pct`/5 个判断阈值任一非 null（仅设置判断阈值也算已配置）。`config.policy` 原样回显用户输入（未设置或显式 null 均为 null，不注入默认值）；生效的五个判断阈值及来源只在 `judgment.thresholds`。
 - 目标权重 key 可为内置规范指数名或 6 位指数代码；支持：沪深300、上证50、中证500、中证1000、中证A500、科创50、创业板指、科创100、创业板50、上证180、上证180金融、深证100、中证800、上证综指。
 
 #### `meta`
@@ -403,7 +412,8 @@
 {
   "local_db_latest_trade_date": "2026-12-15",
   "risk_window": {"start": "2023-10-09", "end": "2026-12-15", "trading_days": 775},
-  "market_cache": {"present": true, "fetched_at": "2026-12-16T11:15:00+08:00", "age_seconds": 300, "stale": false, "config_match": true},
+  "market_cache": {"present": true, "fetched_at": "2026-12-16T11:15:00+08:00", "age_seconds": 300, "stale": false, "config_match": true,
+                   "carried": [{"partition": "csindex.valuation", "key": "-", "carried_from": "2026-11-28"}]},
   "valuation_as_of": "2026-12-15",
   "treasury_as_of": "2026-12-15",
   "share_sample": {"start": "2026-11-16", "end": "2026-12-15", "snapshot_dates": 16,
@@ -412,7 +422,8 @@
 ```
 
 - `market_cache.stale`：`age_seconds > 3×86400`、`fetched_at` 不可解析、缓存缺失，或 `valuation_as_of < 本地最新交易日` → `true`（旧值仍展示并标 as_of，给 `CACHE_STALE`）。
-- `market_cache.config_match`：缓存 `config_fingerprint` 与当前解析出的「基金代码 + 指数代码」不一致 → `false` + `CACHE_CONFIG_MISMATCH`。
+- `market_cache.config_match`：缓存 `config_fingerprint` 与当前可信有效映射及规范权重／规则计划的指纹一致。旧版缓存或缺指纹可展示但标失配；失配不证明旧值过期，也不等同于实际沿用；见 §13.5。
+- `market_cache.carried`（REVIEW_FIX2_SPEC §3）：按本次结果实际读取是否仍使用旧值来判定，元素 `{partition, key, carried_from, reason, used_for}`（旧响应缺用途字段时按现结构兼容，不拼出误用证据）。`partition` 只能是 `funds` / `csindex.valuation` / `csindex.pe_history` / `csindex.top10` / `danjuan.current` / `danjuan.pe_history` / `danjuan.pb_history` / `fund_holdings` / `treasury`，整块 `key="-"`，其它键保持原始标识；文本显示由二字段规范格式生成：整块 `csindex.valuation`，子项如 `funds[510300]`。非空时顶层有 `CACHE_CARRIED`（warn，scope `cache`），文案说明所用旧值的原时点并对可读 `used_for` 标用途，不能说成上次刷新成功。不存在或只被已移除基金引用的键、本次用到的新值、无旧可用值的缺失键都不在清单里；`raw_carried` 若提供只作诊断，不等于在用证据。`CACHE_STALE` 可与 `CACHE_CARRIED` 独立并存，`CACHE_CONFIG_MISMATCH` 只报告缓存指纹已变、未确认新值入库，不冒充沿用证明。`as_of` / `report_date` / `item.fetched_at` 保持旧值原始时点；`market_cache.fetched_at` 是缓存写入时刻，`age_seconds` 不是逐项年龄。
 - 缓存缺失/损坏：`present=false`、`age_seconds=null`、`config_match=false` + `CACHE_MISSING`；估值/重叠降级，其余本地库模块正常。
 
 #### `funds[]`
@@ -424,13 +435,15 @@
  "name_source": "eastmoney_f10", "index_source": "auto", "warnings": []}
 ```
 
-- **类型兼容规则（0.3.0 t5 修订）**：
-  - `type` 含「指数型-股票」的基金——场内 ETF、场外 ETF 联接（名称含「ETF联接/联接」）、普通场外指数、LOF、指数增强——一律 `supported=true`，解析出跟踪指数后 `status="ok"`、`mapping_mode="tracked_index"`，按跟踪指数口径参与暴露/重叠/估值/回撤/资金面/纪律全部聚合；不再因名称含「联接/LOF/增强」或不是 ETF 而排除。非场内 ETF 的指数基金附 `INDEX_FUND_PROXY_CALIBER`（info，scope `fund:<code>`）：「按跟踪指数代理，非真实持仓穿透，也不代表基金净值」。
-  - 非指数型基金（股票型/混合型/债券型/货币型等主动基金）：默认 `supported=false`、`status="unsupported"`、`mapping_mode=null`，权重计入 `unresolved_weight_pct`，不参与任何聚合（`FUND_TYPE_UNSUPPORTED` warn 提示可手动填写 `index`/`index_code` 作为参考指数代理）。
-  - **元数据可信度与未知代码（0.3.0 t9 修复 F4）**：F10 缓存必须有**有效基金简称**（`name` 非空）才采信其 `type`；只有类型、没有简称的条目（如无效代码 `999999` 的 F10 页面返回「货币型」）按类型未知处理：`type="unknown"`、`name=code`、`name_source="code_fallback"`、`supported=true`、`status="degraded"`、`mapping_mode=null`（指数未识别时 `index_code=null`、权重进 `unresolved_weight_pct`、不参与任何聚合），并给 `METADATA_MISSING`（warn，「缓存元数据缺少有效基金简称（类型不可信，已按未知类型处理）」）+ `INDEX_UNRESOLVED`；元数据缓存缺失（无该代码条目）同样 `type="unknown"`、`status="degraded"` + `METADATA_MISSING` + `INDEX_UNRESOLVED`。有有效简称的真实非指数基金（如货币基金 `000198` 天弘余额宝货币、主动基金 `110022`）仍按已知类型判断为 `unsupported` + `FUND_TYPE_UNSUPPORTED`，二者区分清楚。刷新侧：F10 无有效简称的元数据不写入缓存、记 `errors[eastmoney_f10_jbgk]`、摘要「基金元数据」不计成功。
-  - 非指数型基金若配置显式填写 `index` 或 `index_code` 且归一为已支持指数 → `supported=true`、`status="ok"`、`mapping_mode="manual_proxy"`、`index_source="config"`，附 `REFERENCE_INDEX_PROXY`（warn）：「按配置的参考指数作为代理口径纳入暴露/估值/回撤/纪律；参考指数代理，不代表基金真实持仓穿透或净值」。估值/回撤/暴露/目标偏离/组合指数代理按该参考指数计入；其**实际季报前十大重仓**仍参与 `overlap.stock_level.fund_top10`，但不进入 `index_top10` 成分口径。手动参考指数不在内置指数映射内 → 仍 `unsupported` + `PROXY_INDEX_UNSUPPORTED`（warn）；手动 `index` 无法解析且未给 `index_code` → 422。
-- `mapping_mode`：`tracked_index`（按跟踪指数口径）｜`manual_proxy`（主动基金按配置参考指数代理）｜`null`（未参与聚合：unsupported 或指数未识别）。
-- `status`：`ok`｜`degraded`（元数据缺失、类型未知或跟踪指数未识别）｜`unsupported`（非指数型且未手动指定已支持的参考指数，不计入聚合）。
+- **元数据可信度与纳入规则（REVIEW_FIX_SPEC §2/§3，替换旧「类型未知仍参与/本地回退仍参与」口径）**：
+  - 可信元数据 = `cache.funds[code].name` 为非空字符串且不等于 6 位基金代码本身，**且** `type` 为非空且不为 `"unknown"` 的字符串；只认 F10 缓存字段，配置 `name`/本地 `etf_basic.name`/代码回退都不能让元数据变可信。
+  - **纳入不变量**：`status=="ok"` ⇔ `supported==true` ⇔ `mapping_mode ∈ {"tracked_index","manual_proxy"}`，纳入时 `index_code` 必在规范指数注册表内；`supported` 语义为「当前是否以有效映射参与聚合」。所有聚合消费点统一以 `mapping_mode` 是否为 `tracked_index`/`manual_proxy` 为唯一纳入条件。
+  - 元数据可信 + `type` 含「指数型-股票」：解析出的 `index_code` 在注册表内 → `ok`/`tracked_index`（场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强均按跟踪指数口径纳入，非场内 ETF 附 `INDEX_FUND_PROXY_CALIBER` info）；无法归一 → `degraded`/null/`index_code=null` + `INDEX_UNRESOLVED`；解析/配置代码不在注册表（如 `999999`）→ HTTP 200、`unsupported`/null + `INDEX_UNSUPPORTED`，`index/index_code` 仅作展示，权重入 `unresolved_weight_pct`、不进任何聚合。
+  - 已知非指数型基金（股票型/混合型/债券型/货币型等）：未配置参考指数 → `unsupported`/null、`index/index_code=null` + `FUND_TYPE_UNSUPPORTED`；配置 `index`/`index_code` 且结果在注册表内 → `ok`/`manual_proxy`/`index_source="config"` + `REFERENCE_INDEX_PROXY`（warn），按参考指数参与暴露/估值/回撤/纪律/组合代理，实际季报重仓仍参与 `fund_top10` 但不进 `index_top10`；参考指数不在注册表 → `unsupported`/null + `FUND_TYPE_UNSUPPORTED` + `INDEX_UNSUPPORTED`（旧 `PROXY_INDEX_UNSUPPORTED` 已废弃）。
+  - **元数据不可信**（无缓存条目/无有效简称/类型缺失或 `unknown`，含基金代码 `999999`）：不论本地池或配置能否解析指数，一律 `supported=false`、`status="degraded"`、`mapping_mode=null`、`type="unknown"`，不参与任何聚合（包括 `exposure.by_index`、`duplicates`、`concentration`（含 `fund_hhi`）、`valuation`、`risk.indices`、`portfolio_proxy`、`overlap.stock_level.index_top10`/`fund_top10`、`flows` 直接口径与 `etf_proxy`、`discipline`、`judgment`），权重只体现在 `exposure.unresolved_weight_pct` 与 `by_style`「未分类」残差。warnings：`METADATA_MISSING`（warn）；本地池参与回退时 `METADATA_FALLBACK_LOCAL`（info，仅展示不参与聚合）；配置了 `index`/`index_code` 时 `INDEX_OVERRIDE_IGNORED`（warn，固定文案：`配置的 index/index_code 因 F10 元数据不可信未生效，仅作展示；该基金 mapping_mode=null，不参与任何聚合。`）；解析出的代码不在注册表再加 `INDEX_UNSUPPORTED`（warn）。不输出 `FUND_TYPE_UNSUPPORTED`/`INDEX_UNRESOLVED`/`INDEX_FUND_PROXY_CALIBER`/`REFERENCE_INDEX_PROXY`。`name` 展示优先级不变；`index`/`index_code` 保留解析结果仅用于解释。
+  - 真实非指数基金（如 `000198` 天弘余额宝货币、`110022` 易方达消费行业股票A，元数据可信）仍为 `unsupported` + `FUND_TYPE_UNSUPPORTED`，不带 `METADATA_MISSING`。
+- `mapping_mode`：`tracked_index`（按跟踪指数口径）｜`manual_proxy`（主动基金按配置参考指数代理）｜`null`（未参与聚合：元数据不可信、unsupported、未识别或指数不在注册表）。
+- `status`：`ok`｜`degraded`（元数据不可信，或元数据可信的指数型基金跟踪标的无法归一）｜`unsupported`（非指数型未获有效参考指数代理，或指数代码不在规范注册表）。
 - `name_source`：`config`｜`eastmoney_f10`｜`local_db`｜`code_fallback`；`index_source`：`config`｜`auto`｜`local_db`｜`unresolved`。
 - `weight_basis`：`explicit`｜`equal_default`；`weight_pct` 为归一化后的相对权重（4 位小数），不是市值/金额/份额。
 - `style`：`大盘`｜`中小盘`｜`成长`｜`未分类`（静态展示分组，非官方分类）。
@@ -463,7 +476,7 @@
 ```
 
 - `by_index` 按暴露权重降序、同权重按代码升序；`by_style` 固定四项顺序（大盘/中小盘/成长/未分类），权重之和恒为 100%，未识别与 unsupported 权重落入「未分类」。
-- `concentration` 在已解析指数间归一：`index_hhi=Σp_k²`、`effective_n=1/HHI`、`fund_hhi=Σa_i²`；`resolved_weight_pct < 100` 时 `status="partial"`；无已解析指数时 `status="unavailable"` 且集中度数值为 null。
+- `concentration` 的两层分母不同：`fund_hhi=Σw_i²` 覆盖全部已配置基金权重，`fund_hhi_basis="configured_weight_funds"`、非空基金时 `fund_hhi_coverage_pct=100`（空配置无意义）；`index_hhi=Σ(E_k/r)²`、`effective_n=1/index_hhi` 只除已解析权重 r；`coverage_pct=100r`、`basis="resolved_index_exposure"`。附带 `fund_count` 与 `resolved_fund_count`，非空配置而 r=0 时指数层 `index_hhi=null/effective_n=null/status="unavailable"`，基金层仍为可比数值；不可信/未支持基金虽不入指数聚合仍计入基金 HHI。`resolved_weight_pct < 100` 时指数层可标 `status="partial"`，不是基金层数缺失。
 - 口径：配置快照（读取时点），无历史序列。
 
 #### `overlap.stock_level`
@@ -580,7 +593,7 @@
   "sample": {"start": "2026-11-16", "end": "2026-12-15", "snapshot_dates": 16, "valid_single_day_days": 13, "required_for_20d": 20, "short_sample": true,
              "notice": "份额快照样本仅自 2026-11-16 至 2026-12-15（16 个快照日、13 个相邻单日区间）；20 日累计样本不足；净申赎为份额变动×收盘价估算，非官方申赎确认。"},
   "trust": {"rule": "same_market_unchanged_ratio_ge_70pct", "markets": {"sh": "ok", "sz": "ok"}, "latest_pair": ["2026-12-14", "2026-12-15"]},
-  "coverage": {"configured": 6, "with_share_series": 6, "with_latest_interval": 6, "missing": []},
+  "coverage": {"configured": 6, "covered": 1, "total": 6, "with_share_series": 1, "with_latest_interval": 1, "eligible": 6, "missing": ["110020", "000961", "163407", "001548", "110003", "000478"], "not_in_direct_scope": [], "message": "…"},
   "daily": [
     {"trade_date": "2026-12-15", "net_flow_yi": 17.33, "span_days": 1, "covered_funds": 6, "total_funds": 6,
      "complete": true, "trusted": true, "is_topup": false, "status": "ok"}
@@ -616,7 +629,7 @@
 }
 ```
 
-- 范围仅配置基金中 supported 且跟踪指数已解析者（`scope="configured_funds"`）；unsupported 与未识别基金不计入；`etf_share` 中已不在 `etf_basic` 的孤儿数据不计入。份额快照样本短必须由 `sample.short_sample` / `sample.notice` / `SHARE_SAMPLE_SHORT` 显式返回，页面必须展示。
+- `coverage.configured=total=|D|` 以去重后全部配置基金为分母；`covered=with_share_series=|A|` 是其中确有份额序列的基金，直接本金计算范围 `S` 可比 `eligible`，`S\A` 才列 `missing`（有资格但缺份额），`D\S` 列 `not_in_direct_scope[]`，不混在一起。`total` / `covered` 不以代理 ETF、非配置基金或超配权重计数；无 S 时按实际 `0/n` 解释配置覆盖。`with_latest_interval` 同样是序列存在性，持有当日有效读数另见 `trust`/对应规则。`covered<configured` 的文案只统计实际未覆盖者：`missing` 加上无份额序列的 `D\S`；`D\S` 中已有份额者计入 `covered`，但不进入直接合计。份额快照样本短由 `sample.short_sample` / `sample.notice` / `SHARE_SAMPLE_SHORT` 显式返回；短样本/桥接/不完整不冒充有效完整单日，单日有效计数与控制窗口不足区分。
 - 净申赎估算：`net_flow_i,t = (S_i,t − S_i,prev) × C_i,t`（元 ÷1e8 为亿元，2 位小数）；`C` 用 `etf_daily.close` 近似净值，折溢价与费用未计，**不是官方申赎确认**。
 - 快照区间：相邻快照日按基准指数交易日历计算 `span_days = #{d: prev < d ≤ day}`；`span_days=1` 才进 `daily`，`>1`（或 0）进 `bridged`（仅区间累计差额，永不进入累计/托底/广度/连续天数）。
 - 份额可信度（逐区间，70% 规则）：同市场（代码以 `5` 开头为沪市，其余深市）两日都有快照且在 `etf_basic` 中的标的，`|Δ份额| < 1000` 份占比 ≥70% → 该市场 `stale`；无样本 → `unknown`；否则 `ok`。`trust.markets` 为最新区间的市场标记，`latest_pair` 为最新两快照日。
@@ -624,10 +637,11 @@
 - `cumulative.5d/20d`：仅当最近 N 个交易日**每天**都有有效完整单日估算才返回数值（`status="ok"`，`window_start` 为窗口首日）；否则 `net_flow_yi=null`、`window_start=null`、`status="insufficient_history"`（窗口内含 stale 日时为 `"stale"`），并返回 `required_days`、`covered_days`（窗口内有效天数）、`observed_total_days`（全样本有效单日天数）。**不得用已有天数简单相加冒充 20 日累计。**
 - `net_subscription_streak`：从最新交易日向前逐日检查 `F_d > 0`，遇 `F_d ≤ 0`、缺口或无效日即停（缺失日不跳过）；最新交易日无有效值 → `status="unavailable", days=null`；连续 0 日时 `days=0, from_date=null`。
 - `breadth`：最新交易日有效时统计有效覆盖基金中 `S_t > S_prev` 的只数占比（1 位小数）；最新区间 stale → `status="stale"`、数值 null；无有效值 → `status="unavailable"`。
+- `breadth` 只由实际当日可用完整估算的基金计数：`valid_funds` 是分母，`net_subscribe_funds` 是分子，不把缺失/不可信基金计入、不输出负广度。`sample.snapshot_dates` 为份额表日历快照数；`sample.valid_single_day_days` 为全部完整相邻单日的有效数，`sample.adjacent_single_day_intervals` 只作原始相邻区间诊断。20d 可用的 `covered_days` 只计最近要求交易日实际齐全的天数，不能套用全域 `valid_single_day_days`。
 - `topup`：阈值读 `quant/config.json` 的 `topup_threshold`（亿元），剔除区间读 `topup_excluded_periods`；`sample_count = len(days)`；阈值不可得时 `threshold_yi=null, sample_count=0` + `TOPUP_THRESHOLD_MISSING`。口径为「配置基金单日估算净申赎超过阈值的观察标签」，scope 与 `/api/topup` 不同，两处互不替代。
 - `by_index[]`：`latest_net_flow_yi` 为最新有效单日估算；`net_flow_5d_yi` 仅当该指数覆盖基金最近 5 个交易日全部有效齐全时给数值（`cumulative_5d_status="ok"`），否则 null + `insufficient_history`/`stale`；无有效值 `status="unavailable"`。
 - `style_strength`：仅价格口径（`index_daily` 收盘价），不是资金流强弱。组为「大盘/中小盘/成长」三组固定返回（无持仓指数时 `status="empty"`、数值与 `rank_*` 为 null、`indices=[]`）；单指数 `R_k(N) = (P_{k,t}/P_{k,t−N} − 1)×100`（N ∈ {5,20,60}，以 as_of 为终点）；组收益 = 组内可得指数等权平均（原始收益求均值后再四舍五入）；基准为上证综指 `000001`；`relative_Nd_pp = 组收益 − 基准收益`；`rank_5d/20d/60d` 按对应窗口相对强弱降序（1 为最强，null 不参与排名）；基准缺数据时相对值为 null 并给 warning。
-- `sample.valid_single_day_days` 为有效完整单日估算天数；`short_sample = valid_single_day_days < 20`。
+- `sample.valid_single_day_days` 为份额表中有效完整单日估算天数；`short_sample = valid_single_day_days < 20`。`20d.covered_days/20` 是要求窗口内的可用日数，可小于全局有效日数。桥接与不完整日期不计入有效单日合计/广度，缺规模时不给数字、不使用 0 冒充。`flows.presentation.reason` 与 `templates` 随 `summary_key` 描述缺数原因及自设阈值/判断默认阈值的来源，不把默认值说成用户规则。
 
 #### `flows.etf_proxy`（场内 ETF 指数代理口径，0.3.0 t8 新增）
 
@@ -714,9 +728,54 @@
 - 未配置 `policy` 时仍返回上述条目，状态均为 `not_configured`，不擅自填默认阈值。
 - 每条 `message` 结构：「对象 + 事实读数 + 用户自设规则阈值 + 当前状态 +（用户自设规则，不构成投资建议）」。
 
+#### `judgment`（判断支持，REVIEW_FIX_SPEC §1；纯新增）
+
+```json
+{
+  "disclaimer": "以下档位、集中度结论与复核提示仅由公开数据与用户自设阈值按固定规则计算，是事实归纳与规则触发结果，不构成投资建议。",
+  "method": {"valuation": "单指标：…", "concentration": "在已解析指数暴露上计算：…", "rebalance_review": "高于目标达阈值且（估值偏高或集中度偏高）→ 触发降低敞口复核；…"},
+  "thresholds": {
+    "valuation_low_pct": {"value": 30.0, "source": "default"}, "valuation_high_pct": {"value": 70.0, "source": "default"},
+    "duplicate_exposure_review_pct": {"value": 50.0, "source": "default"}, "top1_review_pct": {"value": 50.0, "source": "default"}, "top3_review_pct": {"value": 80.0, "source": "default"}
+  },
+  "valuation": [
+    {"index": "沪深300", "index_code": "000300", "tier": "neutral", "tier_label": "中性", "score": 0, "method": "pe_pb_score_sum",
+     "basis": ["pe", "pb"], "missing": [],
+     "pe": {"available": true, "percentile_pct": 33.3, "tier": "neutral", "tier_label": "中性", "reason": null, "current": 10.0, "source": "csindex_official", "as_of": "2026-12-15", "window": {"start": "2016-12-15", "end": "2026-12-15", "sample_n": 3, "frequency": "daily"}},
+     "pb": {"available": true, "percentile_pct": 50.0, "tier": "neutral", "tier_label": "中性", "reason": null, "current": 1.5, "source": "danjuan", "as_of": "2026-12-15", "window": {"start": "2016-12-15", "end": "2026-12-15", "sample_n": 2, "frequency": "weekly"}},
+     "thresholds": {"low_pct": {"value": 30.0, "source": "default"}, "high_pct": {"value": 70.0, "source": "default"}},
+     "as_of": "2026-12-15", "message": "「沪深300」综合估值档位：中性。PE 分位 33.3%（中性）、PB 分位 50.0%（中性）；按可得指标打分求和为 0。阈值：偏低 ≤30.0%（默认）、偏高 ≥70.0%（默认）。分位为近 10 年可得历史的公开数据归纳，不构成投资建议。"}
+  ],
+  "concentration": {
+    "status": "elevated", "status_label": "偏高", "reason": null,
+    "metrics": {"duplicate_exposure_pct": 0.0, "max_duplicate_index_pct": null, "top1_index_pct": 60.0, "top3_index_pct": 100.0, "top3_indices": ["沪深300", "中证500"], "index_hhi": 0.52, "effective_n": 1.92, "coverage_pct": 100.0},
+    "partial_coverage": false,
+    "thresholds": {"duplicate_exposure_review_pct": {"value": 50.0, "source": "default"}, "top1_review_pct": {"value": 50.0, "source": "default"}, "top3_review_pct": {"value": 80.0, "source": "default"}},
+    "triggers": [{"rule": "top1", "index": "沪深300", "index_code": "000300", "value_pct": 60.0, "threshold_pct": 50.0, "threshold_source": "default", "message": "第一大指数「沪深300」暴露 60.0%，达到复核阈值 50.0%（默认）。"}],
+    "message": "集中度结论：偏高。触发原因：第一大指数暴露（沪深300 60.0% ≥ 50.0%，默认）；前三大指数合计 100.0% ≥ 80.0%（默认）。基于已解析指数暴露，覆盖 100.0%。"
+  },
+  "rebalance_review": {
+    "note": "各指数条目相互独立，不汇总为单一组合方向；同一组合可能同时出现触发增加敞口复核与触发降低敞口复核的条目。",
+    "items": [{"index": "沪深300", "index_code": "000300", "status": "decrease_review", "status_label": "触发降低敞口复核", "actual_pct": 60.0, "target_pct": 50.0, "deviation_pp": 10.0, "deviation_threshold_pp": 5.0,
+               "valuation_tier": "neutral", "valuation_tier_label": "中性", "concentration_status": "elevated", "concentration_status_label": "偏高", "coverage_pct": 100.0,
+               "thresholds": {"deviation_pp": {"value": 5.0, "source": "policy"}, "valuation_low_pct": {"value": 30.0, "source": "default"}, "valuation_high_pct": {"value": 70.0, "source": "default"}, "duplicate_exposure_review_pct": {"value": 50.0, "source": "default"}, "top1_review_pct": {"value": 50.0, "source": "default"}, "top3_review_pct": {"value": 80.0, "source": "default"}},
+               "matched_rules": ["overweight_and_elevated_concentration"], "missing": [], "message": "指数「沪深300」实际暴露 60.0%，自设目标 50.0%，偏离 +10.00pp（偏离阈值 ±5.0pp，来源：policy.deviation_pp）；综合估值档位「中性」；集中度结论「偏高」（Top1 60.0%、Top3 100.0%、同指数重复暴露 0.0%，覆盖 100.0%）。按用户自设规则：高于目标达到偏离阈值且集中度偏高 → 触发降低敞口复核。当前状态：触发降低敞口复核（仅按用户自设规则生成的复核提示，不构成投资建议）。"}],
+    "summary": {"total": 1, "increase_review": 0, "decrease_review": 1, "none": 0, "not_configured_target": 0, "insufficient_data": 0}
+  }
+}
+```
+
+- `thresholds`：五字段 `{value, source: "default"|"policy"}`，默认 30/70/50/50/80；policy 显式合法值（含等于默认）标 `policy`，缺省/null 标 `default`。`config.policy` 五键回显用户输入（null/数值），不回显默认值。
+- `valuation[]`：顺序同 `exposure.by_index`；`tier ∈ low/neutral/high/insufficient`，`tier_label ∈ 偏低/中性/偏高/数据不足`；单指标 `pe`/`pb` 含 `available/percentile_pct/tier/tier_label/reason/current/source/as_of/window`，`reason ∈ value_missing/percentile_missing|null`；综合方法 `pe_pb_score_sum`：仅可得指标计分（偏低 -1/中性 0/偏高 +1），`score ≤ -1 → low`、`=0 → neutral`、`≥ +1 → high`、无可得指标 `score=null/tier=insufficient`；`basis` 与 `missing` 互斥且并集恒为 `["pe","pb"]`；`as_of` 取可得指标最大值，全不可得为 null；缺失不按 0/50 代入。
+- 默认展示固定方法键、权重/缺失处理；每张综合卡回传实际 `method`（`pe_pb_score_sum`），缺失/未知显示方式不借用已知方法。集中度只对应已解析指数暴露阈值、复核读目标与估值和集中度，方法说明与 `method_ids` 是规则身份，前端仅负责颜色/文字展示。任何阈值/判断命中只是事实与自设规则状态，不输出交易指令或收益预测。
+- `concentration`：`status ∈ normal/elevated/unevaluated`，`status_label ∈ 正常/偏高/未评估`；`metrics` 字段 `duplicate_exposure_pct/max_duplicate_index_pct/top1_index_pct/top3_index_pct/top3_indices/index_hhi/effective_n/coverage_pct`（与 `exposure.concentration` 同口径，未识别权重不进分母；重复触发按单指数 `weight_pct ≥ duplicate_exposure_review_pct`，非合计）；`triggers[].rule ∈ duplicate_index/top1/top3`（顺序 duplicate→top1→top3，含等号容差 1e-9；top1 带指数，top3 的 index/index_code 为 null）；`resolved_weight_pct=0` → `unevaluated`、`reason="no_resolved_exposure"`、metrics 数值 null、`partial_coverage=false`；`coverage_pct<100` 且可评估 → `partial_coverage=true`，message 注明「仅基于已解析指数暴露（覆盖 X%），未解析权重不计入分子与分母，结论不代表整体组合」，顶层附 `JUDGMENT_COVERAGE_PARTIAL`（warn，scope `judgment:concentration`）。
+- `rebalance_review`：`items[]` 对每个已纳入持有指数（顺序同 by_index）；`status/status_label` 五状态：`increase_review`/触发增加敞口复核、`decrease_review`/触发降低敞口复核、`none`/无规则触发、`not_configured_target`/未配置目标、`insufficient_data`/数据不足；`matched_rules` 取值 `overweight_and_high_valuation`（R1：`D ≥ +T_dev` 且估值偏高）、`overweight_and_elevated_concentration`（R2：`D ≥ +T_dev` 且集中度偏高）、`underweight_low_valuation_normal_concentration`（R3：`D ≤ −T_dev` 且估值偏低且集中度正常），按 R1、R2、R3 顺序；命中 R1/R2 → decrease_review，否则 R3 → increase_review，否则 none。判定顺序：无目标 → `not_configured_target`（`target_pct/deviation_pp=null`、`missing=[]`、不做个性化方向判定）；目标存在但缺 `deviation_pp`（T_dev 未配置）/`valuation`（综合 insufficient）/`concentration`（unevaluated）→ `insufficient_data`，`missing[]` 按此顺序列出全部缺失项且不输出方向；输入齐全才按规则判定（含等号，`T_dev>0` 使 R1/R2 与 R3 互斥）。`thresholds.deviation_pp` 未配置时 `{value:null,source:null}`、`deviation_threshold_pp=null`；其余五项来源 default/policy。`summary` 恒含六键且状态计数之和=total。`partial_coverage=true` 的 increase/decrease 文案在「覆盖 X%」后加注「集中度仅基于已解析指数暴露」。
+- 合规文案：`judgment.disclaimer`、`rebalance_review.note` 与 `method` 为固定文案；所有 message 由后端模板生成，仅陈述档位/规则命中复核状态，不输出买卖指令或收益预测。禁用词扫描：除固定短语「不构成投资建议」外，`judgment` 下所有面向用户字符串去空白、大小写不敏感后不得含：建议买入/建议卖出/买入建议/卖出建议/建议加仓/建议减仓/建议调仓/建议持有/加仓/减仓/买入/卖出/推荐/应买/应卖/目标价/仓位建议/抄底/逃顶/必涨/稳赚/看多/看空。
+
 ### 13.3 POST /api/longterm/refresh
 
 无请求体。启动后台刷新任务（与 `python -m ingest.longterm_refresh` 同一实现，先获取文件锁 `data/longterm_market.json.lock`；只写 `data/longterm_market.json` 与 `data/longterm_refresh_status.json`，不写 `data/dashboard.db`）。
+过应用写闸门后才进入此路由：`local` 需真实回环来源，`trusted_proxy` 还需已配置的独立写口令及有效 `X-Longterm-Write-Session`；`off` 或不支持的策略为 403 `WRITE_DISABLED`。长期台会话只绑定此 `POST` 方法与 `PUT /api/longterm/config`，不是通用写入凭据；失败不进入路由、不创建任务或临时缓存。
 
 ```json
 {"ok": true, "started": true, "message": "正在刷新长期持有数据（基金元数据 / 估值 / 成分 / 持仓）…", "status_url": "/api/longterm/refresh/status"}
@@ -728,21 +787,26 @@
 
 ```json
 {"running": false, "started_at": "2026-12-16T11:15:00+08:00", "finished_at": "2026-12-16T11:15:12+08:00",
- "ok": true, "message": "已刷新：基金元数据 6/6；估值 5/5；成分权重 4/5；基金重仓 6/6；国债 19 页；失败 2 项（已沿用旧缓存或标记缺口）",
+ "ok": false, "partial": true, "cache_written": true, "errors_count": 2,
+ "message": "已刷新（部分源失败，旧缓存已保留或缺口已标注）：基金元数据 6/6；估值 5/5；成分权重 4/5；基金重仓 6/6；国债 19 页；失败 2 项",
  "cache_mtime": "2026-12-16T11:15:12+08:00"}
 ```
 
-- 从未刷新过：`running=false, started_at=null, finished_at=null, ok=null, message="尚未刷新", cache_mtime=null`（缓存文件不存在时 `cache_mtime=null`）。
-- 失败：`running=false, ok=false, message="刷新失败：…（旧缓存保留）"`。`cache_mtime` 为缓存文件最后修改时间（ISO 8601）。
-- 前端建议每 2 s 轮询；`running` 超过 180 s 视为异常提示稍后重试；结束后重拉 overview。
+- 字段：`{running, started_at, finished_at, ok, partial, cache_written, errors_count, message, cache_mtime}`（锁冲突另含 `busy: true`）。进程内状态与状态文件合并时补齐 `partial`/`cache_written`/`errors_count`；旧状态文件缺字段按 `false`/`0` 容错。
+- 语义（REVIEW_FIX_SPEC §4.4）：全量成功（无失败项且缓存已写）`ok=true, partial=false, cache_written=true, errors_count=0`，message 为 `已刷新：基金元数据 x/N；估值 x/N；成分权重 x/N；基金重仓 x/N；国债 …`；部分失败但缓存已原子写入（失败键沿用旧值或标注缺口）`ok=false, partial=true, cache_written=true, errors_count=len(errors)`，message 为 `已刷新（部分源失败，旧缓存已保留或缺口已标注）：…；失败 N 项`；致命失败（配置非法/空配置/写缓存失败/异常）`ok=false, partial=false, cache_written=false, errors_count=0`，message 为 `刷新失败：…（旧缓存保留）`。`ok` 仅表示「无失败项」，不再表示进程跑完。摘要成功计数只计本次成功（沿用旧缓存/失败/合法未覆盖均不计）。
+- 从未刷新过：`running=false, started_at=null, finished_at=null, ok=null, partial=false, cache_written=false, errors_count=0, message="尚未刷新", cache_mtime=null`（缓存文件不存在时 `cache_mtime=null`）。
+- 有效映射计划为空（例如 F10 元数据全部不可信）时不请求指数级数据、不请求基金重仓、不沿用任何旧重仓，也不为这些未发起的来源写 `errors`/`not_covered`；摘要按配置基金数展示「基金元数据 0/N；基金重仓 0/N」。这是刷新范围收窄，不把未抓取伪造成成功。
+- CLI `python -m ingest.longterm_refresh`：`ok=true` 退出码 0；部分失败或致命失败退出码 1（stdout 仍打印摘要，errors 写入缓存）。
+- 前端每 2 s 轮询，单次状态请求超 180 s 视为异常并提示稍后重试。先报告刷新终态（全量成功；或部分源失败且 `cache_written=true`）；再独立发起 overview 重读。重读失败或无法启动时保留旧画面、旧时点与草稿并给单独的错误提示，不能误报为取不到刷新状态、仍显示上一条「刷新完成」提示，或在未实际读到新数据时声称页面已更新。正在编辑写入或其他操作占用重读时提示需手动重新加载；失败后的重试只读取总览，不重复写缓存或启动刷新。
+- 编辑抽屉可见时自动重读会跳过，toast 明确「旧读数仍保留，关闭编辑或等待加载后手动重试」；不把旧画面说成已更新。渲染阶段抛错时从待提交快照恢复 `state` 与关键 DOM 可见性，不留下半更新画面；`vm.abort` 的回滚基线取自 `vm.pending.prior`，不从没有该字段的失败记录中取值。
 
 ### 13.5 缓存文件 `data/longterm_market.json`（采集侧写、服务端只读，已 gitignore）
 
 ```jsonc
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "fetched_at": "2026-12-16T11:15:00+08:00",
-  "config_fingerprint": "sha256(排序后的 code:index_code 串)",
+  "config_fingerprint": "lm-config-v3:<64 位小写 sha256>",
   "funds": {"510300": {"name": "沪深300ETF华泰柏瑞", "type": "指数型-股票", "tracked_index_raw": "沪深300指数",
                         "index": "沪深300", "index_code": "000300", "fetched_at": "…", "source_url": "…"}},
   "csindex": {
@@ -755,34 +819,56 @@
               "pb_history": {"000300": {"as_of": "2026-12-15", "points": [["2016-12-15", 1.4714]]}}},
   "treasury": {"as_of": "2026-12-15", "points": [["2002-01-04", 3.2096], ["2026-12-15", 1.501]]},
   "fund_holdings": {"510300": {"report_date": "2026-09-30", "top10_weight_pct": 22.51, "stocks": [{"rank": 1, "code": "300308", "name": "中际旭创", "weight_pct": 3.56}]}},
-  "errors": [{"source": "csindex_top10", "target": "399006", "message": "weightList 为空（数据源未覆盖）"}]
+  "errors": [{"source": "danjuan_current", "target": "-", "category": "business_code",
+              "message": "蛋卷当前估值业务码异常：result_code=300001 message='请重新登录'；沿用旧缓存（as_of 2026-11-28）", "carried": true}],
+  "not_covered": [{"source": "csindex_top10", "target": "399006", "reason": "code=200 且 weightList 为 null/空（数据源明确未覆盖）"}]
 }
 ```
 
-- 采集侧逐键容错：单源/单键失败时沿用旧缓存同一分区/同一键的最近成功值并标 `carried_from`，同时写入 `errors[]`；旧缓存也没有则该键缺失（读取侧返回 null）。`errors[]` 元素 `{source, target, message}`。数据源未覆盖（如中证 `pe_history`/`top10` 对 399006 返回空）记为错误说明但不写猜测值。
+- 采集侧逐键容错（REVIEW_FIX_SPEC §4.3）：`errors[]` 只记录失败，元素 `{source, target, category, message, carried}`；`category` ∈ `transport`/`empty_response`/`invalid_json`/`rate_limited`/`business_code`/`invalid_structure`/`invalid_value`/`invalid_metadata`/`unresolved_index`；`message` 带可诊断事实并追加 `；沿用旧缓存（as_of/report_date/fetched_at <原时间>）` 或 `；无旧缓存可沿用`；`carried` 表示是否实际沿用旧值。`not_covered[]` 记录合法未覆盖 `{source, target, reason}`（如中证 `pe_history` `data=[]`、`top10` `weightList` 为 `null`/`[]`、蛋卷历史数组 `[]`、F10 持仓两年均无明细块），不进 `errors`、不影响 `ok`、不沿用旧键。`carried_from` 位置：`csindex.valuation`、`csindex.pe_history[code]`、`csindex.top10[code]`、`danjuan`（当前值整块沿用）、`danjuan.pe_history[code]`、`danjuan.pb_history[code]`、`funds[code]`、`fund_holdings[code]`、`treasury`；沿用值保持原始 `as_of`/`report_date`/`fetched_at`，多轮失败保留最初 `carried_from`；本次成功对象不携带 `carried_from`。旧缓存缺 `not_covered`/`carried_from` 按空兼容读取。读取侧由 `meta.market_cache.carried` + `CACHE_CARRIED` 呈现。
 - 写入方式：先写 `data/longterm_market.json.tmp`，fsync 后 `os.replace` 原子替换。刷新状态写 `data/longterm_refresh_status.json`（同为原子写）。
-- 服务端对缺失字段按 null 处理；缓存缺失/损坏时估值与重叠降级，其余模块照常。
+- 指纹 v3（`CONFIG_FINGERPRINT_VERSION="lm-config-v3"`）在读取侧与刷新侧由同一 `_finance_mapping_plan` 生成：按基金代码排序，纳入有效映射（mode/code/index_code/注册表规范名）、全部配置基金的归一化权重比例（含不可信基金权重，以匹配基金 HHI 分母）、`policy.targets` 比例与五个生效判断阈值及来源。缺省权重与显式等权、权重整体同比例缩放等价；仅展示映射字段、名称、时间或显示舍入变化不改指纹，配置权重或政策语义变化必改。`schema_version` 仍为 2；旧 `lm-config-v2`/更早缓存可读可展示，但 `config_match=false` + `CACHE_CONFIG_MISMATCH`，需刷新建立 v3 匹配。
+- 服务端对缺失字段按 null 处理；缓存缺失/损坏时估值与重叠降级，其余模块照常；`funds` 元数据不可信时仅展示不参与聚合（见 13.2）。
 
 ### 13.6 配置 `config/funds.json` 与错误码
 
 完整 schema、校验规则与示例见 `docs/LONGTERM_SPEC.md` §1 与 README「长期持有参考台配置」；示例文件 `config/funds.example.json`。要点：
 
-- `funds[].code` 必填 6 位数字字符串、不可重复；`weight` 全有或全无（全缺省 → 等权 `equal_default`，部分提供 → 422）；`index`/`index_code` 可选手动覆盖（两者冲突 → 422）；对非指数型（主动）基金，`index`/`index_code` 表示用户显式指定的**参考指数**（须归一为已支持指数，才会以 `mapping_mode="manual_proxy"` 纳入并给 `REFERENCE_INDEX_PROXY` 警告）；`policy.targets` 按 key 归一化到 100%，key 无法识别 → 422；`deviation_pp` 正数（pp）；`drawdown_review_pct` 正数且 ≤100（%）。
-- 支持范围：指数型-股票基金（场内 ETF、场外 ETF 联接、普通场外指数、LOF、指数增强）只要自动解析出的跟踪指数在已支持指数映射内即纳入聚合；主动基金默认不支持，可手动填写参考指数作为代理；未知代码/无有效基金简称的元数据（如 999999）按 `type="unknown"`、`status="degraded"` 处理并排除聚合（不标成确定类型的 unsupported）。示例 `config/funds.example.json` 以场外相关基金为主（110020、000961、163407、001548、110003、000478），保留 510300 作场内对照。示例配置中场外基金无本地 `etf_share` 数据 → `flows.coverage.missing` 列出、直接口径合计按覆盖不全降级为 null（如实暴露缺口，不是 0）；阶段资金面另见 `flows.etf_proxy` 场内 ETF 指数代理口径。
+- `version`：键缺省允许并归一化为 1；键出现时必须是 JSON 整数 `1`（`type(v) is int and v == 1`，排除 bool）——`null`、`true`/`false`、`1.0`、`"1"`、`0`、`2` 等一律 422，detail 以 `config/funds.json 校验失败：version 若出现必须为整数 1…` 开头。
+- `funds[].code` 必填 6 位数字字符串、不可重复；`weight` 全有或全无（全缺省 → 等权 `equal_default`，部分提供 → 422）；`index`/`index_code` 可选手动覆盖（两者冲突 → 422；只给无法解析的 `index` 且无 `index_code` → 422；只给非注册表 `index_code` 不升级为 422，但该基金 `unsupported` + `INDEX_UNSUPPORTED`、`mapping_mode=null` 不纳入）；对非指数型（主动）基金，`index`/`index_code` 表示用户显式指定的**参考指数**（须归一为注册表内指数，才会以 `mapping_mode="manual_proxy"` 纳入并给 `REFERENCE_INDEX_PROXY` 警告；不在注册表 → `unsupported` + `FUND_TYPE_UNSUPPORTED` + `INDEX_UNSUPPORTED`）；`policy.targets` 按 key 归一化到 100%，key 无法识别（含 `"999999"`）→ 422；`deviation_pp` 正数（pp）；`drawdown_review_pct` 正数且 ≤100（%）。`policy` 新增五个可选判断阈值：`valuation_low_pct`/`valuation_high_pct`（有限数、非 bool、`0..100`，缺省或 `null` 按 30/70，补默认后须 `low<high`）、`duplicate_exposure_review_pct`/`top1_review_pct`/`top3_review_pct`（有限数且 `0<v≤100`，缺省或 `null` 按 50/50/80）；显式非法值（负数、0、>100、字符串、bool、NaN/Inf、low≥high）一律 422，中文原因指明字段与范围；`policy` 未知字段继续忽略；仅设置任一判断阈值即 `configured=true`。
+- 支持范围：只有元数据可信（F10 有效简称 + 非空非 `unknown` 类型）且映射到规范指数注册表（000300、000016、000905、000852、000510、000688、399006、000698、399673、000010、000018、399330、000906、000001）的条目以 `mapping_mode ∈ {tracked_index, manual_proxy}` 纳入聚合；元数据不可信/无有效简称/类型缺失（如 999999）一律 `type="unknown"`、`status="degraded"`、`supported=false`、`mapping_mode=null` 并排除全部聚合（配置/本地解析的指数仅展示）。示例 `config/funds.example.json` 以场外相关基金为主（110020、000961、163407、001548、110003、000478），保留 510300 作场内对照。示例配置中场外基金无本地 `etf_share` 数据 → `flows.coverage.missing` 列出、直接口径合计按覆盖不全降级为 null（如实暴露缺口，不是 0）；阶段资金面另见 `flows.etf_proxy` 场内 ETF 指数代理口径。
 - 运行期文件 `config/funds.json` 已 gitignore；仓库仅提供示例。未知字段忽略。
+- `GET /api/longterm/config` 与新客户端写接口（REVIEW_FIX2_SPEC §1.2）：响应增加不透明 `config_revision`（`cfg-v1:<sha256>`，来自文件字节；文件缺失为固定 `cfg-v1:missing`）并回发 `ETag`，`indexes` 不变，`resolution` 仅给自动解析只读派生（不回写草稿）。`PUT /api/longterm/config` 必须携带 `config_revision` 或 `If-Match`（兼容弱/强引号）；缺失/过期/两处不一致返回 409（`error.code=CONFIG_REVISION_REQUIRED|CONFIG_REVISION_CONFLICT`，带 `reason:"missing"|"stale"|"mismatch"`、最新 `config_revision`、最新 `config` 与 `indexes` 供差异确认；非法外部编辑的 `config=null`，均不自动写）；422 返回 `{"detail": "...", "error": {"code": "CONFIG_VALIDATION_FAILED"}}`。锁内重读比较后才原子替换；自动跟踪项不写 `index`/`index_code`；手动覆盖保留；恢复自动即删除该条两个显式键；损坏旧文件不被覆盖。
+- 阶段资金面只读派生 `flows.presentation`（REVIEW_FIX2_SPEC §4）：`{primary, proxy_role, direct_role, basis, summary_key, reason_codes, reason, message, templates}`。`basis` 枚举 `offsite|onsite|mixed|unknown`：仅有可信场外配置→`offsite`（`primary=etf_proxy/proxy_role=primary/direct_role=supplementary`，`summary_key=offsite_proxy_primary` 或代理不可读时 `no_flow_data+proxy_not_readable`；即使直接有一笔完整单日仍以代理为主）；仅可信场内配置→`onsite`（直接可读时 `primary=direct/…/summary_key=onsite_direct_primary`）；**同时存在可信场内与场外配置→`basis=mixed`**（`primary=mixed/proxy_role=mixed_reference/direct_role=independent`，`reason_codes` 含 `config_role_mixed/config_role_offsite/config_role_onsite`；代理可读 `summary_key=mixed_proxy_reference`（直接不可读时加 `direct_not_readable`）；代理不可读单独降为 `no_flow_data+proxy_not_readable+reason`（即使直接可读也不升格为整体主读数，直接不可读再加 `direct_not_readable`））；均无确认证据→`unknown`（不硬称场外，代理仅 `supplementary` 参考）。`reason_codes`/`reason` 说明不可读原因，不篡改原金额/状态字段；`basis=mixed` 不再归入 `offsite`。原有 `flows.coverage`（configured/total/covered/eligible/missing/not_in_direct_scope/message）、`sample`（日历快照数/有效完整单日/相邻区间数分离）、`etf_proxy`（status/coverage等）字段保持兼容。
+- `judgment` 在原有 `disclaimer`、`method`（估值/集中度/复核三段固定说明）、`thresholds`（每项 `{value, source: policy|default}`）基础上增加 `method_ids`（`valuation=pe_pb_score_sum`、`concentration=resolved_index_concentration_thresholds`、`rebalance_review=target_deviation_valuation_concentration`）与 `notes`；每张估值卡带 `method`，集中度/复核子块带 `method` 与 `disclaimer`；不输出颜色/买卖建议（颜色由前端语义命名空间决定）。
+- 写权限（captain t3 裁定）：`GET /api/longterm/write_policy` 返回 `{policy, writable, requires_password, session_ttl_seconds, session_header, password_header}`（不含任何 secret）；`POST /api/longterm/write_session` 仅 `trusted_proxy` 模式用 `X-Longterm-Write-Password` 换取短期内存 lease（`{ok, lease, expires_in, session_header}`，TTL 300s）。`local`（默认）：仅回环 peer+回环 Host，既有 `POST /api/watchlist`、`PUT /api/longterm/config`、`POST /api/longterm/refresh` 均放行，无需长期台写口令（config 仍需 `config_revision`）。`trusted_proxy`：所有非只读先验固定 peer（`LONGTERM_TRUSTED_PROXY_IPS`）+ 内部令牌（`LONGTERM_PROXY_TOKEN`）；`POST /api/watchlist` 兼容放行，不要求长期台会话、也不因缺 `LONGTERM_WRITE_PASSWORD` 被阻断；长期台 `PUT config`/`POST refresh` 必须有独立写口令且有效 `X-Longterm-Write-Session`（缺写口令 fail-closed 403 `WRITE_DISABLED`，租约无效 403 `WRITE_SESSION_INVALID`，口令错 401 `WRITE_AUTH_FAILED`）；未知非只读路由 403。`off`：所有非 GET/HEAD/OPTIONS（含 watchlist/config/refresh）403 `WRITE_DISABLED`。
 
 | 场景 | HTTP / 行为 |
 | --- | --- |
 | `config/funds.json` 不存在或 `funds=[]` | 200，`state="empty_config"`（`CONFIG_MISSING` / `CONFIG_EMPTY`） |
-| JSON 语法错误 / code 非法 / 重复 / weight 部分提供 / index 冲突 / policy 非法 | 422 `{"detail": "config/funds.json 校验失败：<中文原因>"}`，不返回半成品 |
-| 单条基金元数据缺失或未知代码 | 200，该基金 `type="unknown"`、`status="degraded"`、`mapping_mode=null`（权重进未识别、不参与聚合、不伪造）+ `METADATA_MISSING`/`METADATA_FALLBACK_LOCAL`/`INDEX_UNRESOLVED`，其余正常；未知代码（如 999999）不得标成确定类型的 `unsupported` |
+| JSON 语法错误 / code 非法 / 重复 / weight 部分提供 / index 冲突 / policy 非法 / `version` 出现但非整数 1（含 `null`） | 422 `{"detail": "config/funds.json 校验失败：<中文原因>"}`，不返回半成品；`version` 非法 detail 以 `config/funds.json 校验失败：version 若出现必须为整数 1…` 开头 |
+| `policy` 判断阈值非法（`valuation_low_pct:80` 与默认 high 冲突、low≥high、负值、>100、字符串/bool、重复/Top1/Top3 为 0、NaN/Inf） | 422 `{"detail": "config/funds.json 校验失败：policy.<字段> 若提供必须…"}`，detail 指明字段与期望范围；不静默回落默认值；显式 `null` 合法并按默认生效（`source="default"`） |
+| 单条基金元数据不可信或未知代码（无有效简称/类型缺失或 unknown，含 999999） | 200，该基金 `type="unknown"`、`status="degraded"`、`supported=false`、`mapping_mode=null`（权重进未识别、不参与任何聚合、不伪造）+ `METADATA_MISSING`；本地池回退加 `METADATA_FALLBACK_LOCAL`（仅展示）；配置 `index`/`index_code` 加 `INDEX_OVERRIDE_IGNORED`（仅展示）；解析代码不在注册表加 `INDEX_UNSUPPORTED`；不输出 `FUND_TYPE_UNSUPPORTED`/`INDEX_UNRESOLVED`，也不标成 `ok`/`tracked_index`；其余正常 |
 | 基金重仓缓存值域异常（旧版错列数据等） | 200，该基金不进入 `fund_top10.funds`、不参与重叠，列入 `uncovered_fund_codes` 与 `invalid_fund_codes`/`invalid_holdings`（含原因）+ `FUND_HOLDINGS_INVALID`（warn）；异常数值不作为权重输出，其余基金照常 |
-| 指数型-股票（含场外 ETF 联接/普通场外指数/指数增强/LOF） | 200，`supported=true`、`status="ok"`、`mapping_mode="tracked_index"`，正常参与全部聚合；非场内 ETF 的指数基金附 `INDEX_FUND_PROXY_CALIBER`（info）口径说明 |
+| 指数型-股票（含场外 ETF 联接/普通场外指数/指数增强/LOF）且元数据可信、指数在注册表内 | 200，`supported=true`、`status="ok"`、`mapping_mode="tracked_index"`，正常参与全部聚合；非场内 ETF 的指数基金附 `INDEX_FUND_PROXY_CALIBER`（info）口径说明 |
+| 指数型基金元数据可信但配置/解析 `index_code` 不在注册表（如 `999999`） | 200，`supported=false`、`status="unsupported"`、`mapping_mode=null` + `INDEX_UNSUPPORTED`（warn），`index/index_code` 仅展示；不进入任何聚合，权重入 `unresolved_weight_pct` |
+| 指数型基金元数据可信、跟踪标的文本无法归一 | 200，`supported=false`、`status="degraded"`、`mapping_mode=null`、`index_code=null` + `INDEX_UNRESOLVED`（warn），不进入聚合 |
+| 配置 `index:"沪深300"`+`index_code:"999999"` 冲突 / 只给无法解析 `index` / `policy.targets` 未知 key（如 `"999999"`） | 422 `ConfigError`（冲突时 detail 含 `INDEX_OVERRIDE_CONFLICT`） |
 | 单条基金非指数型且未手动指定参考指数 | 200，该条 `status="unsupported"`、`mapping_mode=null` + `FUND_TYPE_UNSUPPORTED`，不计入聚合（权重进未识别），其余正常 |
 | 主动基金手动指定参考指数（已支持映射内） | 200，`supported=true`、`status="ok"`、`mapping_mode="manual_proxy"` + `REFERENCE_INDEX_PROXY`（warn）；按参考指数参与暴露/估值/回撤/纪律，实际季报重仓仍参与 `fund_top10` |
-| 主动基金手动参考指数不在已支持映射内 | 200，仍 `status="unsupported"`、`mapping_mode=null` + `PROXY_INDEX_UNSUPPORTED`（warn） |
-| 缓存缺失/损坏/过期/指纹不匹配 | 200，对应字段 null/`unavailable`/`partial` + `CACHE_MISSING`/`CACHE_STALE`/`CACHE_CONFIG_MISMATCH`，不 5xx |
-| 未知路由/方法 | 404 / 405（FastAPI 默认） |
+| 主动基金手动参考指数不在规范注册表内（如 `index_code:"999999"`） | 200，仍 `status="unsupported"`、`mapping_mode=null` + `FUND_TYPE_UNSUPPORTED` + `INDEX_UNSUPPORTED`（均 warn；旧 `PROXY_INDEX_UNSUPPORTED` 已废弃），`index_code` 仅展示 |
+| 缓存缺失/损坏/过期/指纹不匹配/含沿用旧值 | 200，对应字段 null/`unavailable`/`partial`（或实际在用旧值） + `CACHE_MISSING`/`CACHE_STALE`/`CACHE_CONFIG_MISMATCH`/`CACHE_CARRIED`，不 5xx；仅本次结果实际用到的旧缓存进 `meta.market_cache.carried` |
+| 未知路由/方法 | 认证放行后由路由返回 404/405；`trusted_proxy` 的未知**非只读**请求、或错误的写方法组合未获授权时由写闸门返回 403（`WRITE_SESSION_INVALID` / `WRITE_FORBIDDEN`），不能用合法长期台会话探测/绕过 |
+
+#### 13.6.1 编辑与写权限接口
+
+- **`GET /api/longterm/config`**：读保存配置（去除未知字段，**不**把自动派生的 `index` / `index_code` 写入保存值）、`policy` 原值、兼容的 `version:1`、`config_revision`、`indexes[]` 注册表与 `resolution[]`（每基金只读解析；失败可 `null`，不是用户选择）、`path`。发 `ETag: "<config_revision>"`，带 `Cache-Control: no-store`。文件不存在为稳定 `cfg-v1:missing` 和可保存的空草稿，不把「已有空文件」误判为缺失；坏文件 422，读权限/IO 错误不伪造空配置。GET 不受长期台写策略阻断，但部署网关的普通入口保护（BasicAuth）仍生效。
+- **`PUT /api/longterm/config`**：请求 `{config_revision?, config: {version:1, funds:[], policy?}}`，也接受 `config_revision` + 直接 `config` 字段的主体；使用 `If-Match` 时接受强/弱 ETag 引号，也兼容头部版本；同时给 JSON 与头但不同值返回 409 `CONFIG_REVISION_CONFLICT`（`reason:"mismatch"`），`If-Match:*` 不作为版本证据。409 均返回机器码、`reason`（缺失 `missing` / 过期 `stale` / 两处不同 `mismatch`）、最新 `config_revision`、最新可读 `config` 与 `indexes`，外部编辑非法时 `config=null`；页面不得自动把最新修订写回草稿。返回 `{ok:true,config,config_revision,path,message}`，附标准 `ETag`；写失败保留原文件与旧版本，无成功假象。`config.policy` 保持保存值/合法结构，未给时不得默认生成或丢弃原 policy；版本或字段错误由独立错误类型返回（无副作用）。合法修订与 `funds` 均为空可达，不能把空数组误当作「重置现有配置」。服务端支持单进程单写者，不能假定多实例共享锁；外部编辑或另一写者使修订过期，必须重新核对，不能盲存。
+- **`GET /api/longterm/fund_lookup?code=NNNNNN`**：输入 6 位数字代码，上游 F10 查询只读返回 `{code,name,type,tracked_index_raw,kind,index,index_code}`；`kind` 为 `index` / `active`。主动基金自动识别只供推荐展示，未写 `index/index_code` 前不承诺纳入聚合。非 6 位代码 400、上游没有有效名称/类型 404、上游失败 502；不改持久配置，不把猜测写入草稿。
+- **`GET /api/longterm/write_policy`**：响应 `{policy,writable,requires_password,session_ttl_seconds,session_header,password_header}`（当前策略枚举、当前请求可用写能力、是否需要独立口令、会话 TTL 与自定义头名）；不回传口令、令牌、lease。能力值会按**实际请求入口**变化：反向代理转发的 `local` 看到只读；`trusted_proxy` 缺伪令牌/写口令/对端不匹配时 `writable=false`。前端不能仅凭已知 `policy` 推断可写，读不到有效能力时保守只读。
+- **`POST /api/longterm/write_session`**：只适用于 `trusted_proxy`；先验固定 peer+内部令牌，再以 `X-Longterm-Write-Password`（独立写口令）鉴权。成功 `200` 返回 `{ok:true,lease,expires_in,session_header}`，`Cache-Control: no-store`，TTL 300 秒；lease 仅在这个进程内存校验，重启或到期失效，不能代替原始口令入口认证。Caddy 与前端不得将密码/会话用 query 参数、日志/遥测或持久化存储传递。写口令错/未带 401 `{"detail":"写口令不正确","error":{"code":"WRITE_AUTH_FAILED"}}`；该模式下未受信来源 403 `WRITE_FORBIDDEN`、写能力关闭 403 `WRITE_DISABLED`。`local` / `off` / 不支持的策略拒绝签发（403 `WRITE_DISABLED`），不会把口令降级升级为可写。写操作以 `X-Longterm-Write-Session: <lease>` 发送，只有长期台的 `PUT config` 与 `POST refresh` 可凭它通过。
+- **应用配置**：`LONGTERM_WRITE_POLICY=local` 是未设时的默认，要求实际 peer `127.0.0.1`/`::1` 且 Host 主名为 `localhost`/`127.0.0.1`/`[::1]`，不需额外写口令；`off` 对所有非只读（含既有自选写） 403 `WRITE_DISABLED`，无凭据可开启；`trusted_proxy` 要求 `LONGTERM_TRUSTED_PROXY_IPS` 逗号分隔的固定实际对端 IP、常量时间校验的 `LONGTERM_PROXY_TOKEN` 与请求自带 `X-Longterm-Proxy-Token` 一致，长期台还需 `LONGTERM_WRITE_PASSWORD` 已配置。在可信入口上 `POST /api/watchlist` **兼容放行**、沿用入口 BasicAuth，不索取长期台 lease、也不因长期台缺写口令被阻断；这是明确残余风险，不作为长期台写授权。其它非 GET/HEAD/OPTIONS 的未知/治理写路由在 trusted_proxy fail-closed，即使带合法长期台会话也返回 403 `WRITE_SESSION_INVALID`（全局 dispatcher 未公开写路由时可按路由层 404/405，但不可由此进入写路由）；`off` 一律先拒写。以上均不接受客户端自填 `X-Forwarded-For` / `Origin` 当作授权；Caddy 对非长期台路径剥离三组同名头，长期台前缀路径用受信内部令牌覆盖客户端自带的 `X-Longterm-Proxy-Token`，并透传写口令/写会话头供应用校验。
+- **错误与草稿**：401 只给口令/鉴权失败，403 区分只读、来源或会话不合法；缺失/冲突修订号是 409、内容非法是 422，它们都不得把写权限失败误说成配置损坏。未知本地/代理错误不得切成可写。页面仅从内存恢复租约；跨站写入不能凭入口品牌/BasicAuth 自动完成，密码和租约均不应写 URL、服务器日志或浏览器持久存储。
 
 ### 13.7 合规与文案约束
 

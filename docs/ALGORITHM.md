@@ -292,6 +292,19 @@ python -m quant.backtest      # 只读数据库，重跑回测 → 自动回填 
 
 ---
 
+## 8.1 份额历史累积（build_db 重建保留，t7）
+
+- `etf_share` 含义：收盘总份额（份）。构建顺序固定为：① 新临时库导入静态 `assets/share_history`（`skill_snapshot`，优先）；② 从旧正式库只读回灌既有 `etf_share`（`INSERT OR IGNORE`，静态已覆盖的日期/代码不覆盖）；③ `persist_close_snapshot` 在最新快照日已收盘时写当日 `tencent_close`（`INSERT OR REPLACE`）；④ 合并完成再 `publish` 到正式库。盘中（当日 15:05 前）跳过第③步，不把未收盘份额写入历史，但第②步仍保留旧历史行。
+- 旧库不存在/空库：首次运行正常空；旧库损坏/只读打开或 SQL 读取失败：抛出 `ShareCarryError` 并中止本次替换（退出码 1，旧正式库不改写），不静默丢历史；旧 schema 无 `etf_share` 表的兼容场景视为无历史。逐行校验失败或未来日期（> 北京今天+1 日）的行跳过并在 `meta.share_carry_skipped_rows` 与日志计数，不污染新库。
+- 可观察：`meta.share_history_rows`（静态导入）、`meta.share_carried_rows`（旧库实际回灌）、`meta.share_carry_skipped_rows`（坏/未来跳过）、`meta.share_close_rows`（本轮收盘追加）；日志分三类打印。多次重建幂等：同样旧库与静态重复构建不增不减，缺的日期（如本机 12-15）不会凭空补造。
+- 回归测试：`python scripts/test_share_history.py`（7 个离线 unittest 用例：静态优先/额外行保留、多次幂等、盘中保留、收盘追加、旧库缺失/空库、损坏中止保留旧库、真实库只读副本重建保留 12-16）。
+
+## 8.1 阶段资金面 presentation 主次口径（t3/t8）
+
+- `flows.presentation` 由 `_build_flow_presentation(funds, flows, etf_proxy)` 派生，只读配置角色与各口径是否有有效完整单日读数（`daily[]` 有效：`net_flow_yi` 有限、`complete=true`、`trusted=true`、`span_days=1`、`status in ok/valid`），不修改旧金额/状态字段。
+- `basis` 按可信配置基金角色（`metadata_valid` + 类型/名称：主动/联接/LOF/增强等为场外证据；名称明确 ETF 且非联接为场内证据；其余 unknown）：仅场外→`offsite`；仅场内→`onsite`；两者都有→`mixed`（**先判 mixed，不归 offsite**）；无可信证据→`unknown`。
+- 分支：`offsite` 场外代理主要参考（`primary=etf_proxy`，即使直接有一笔完整单日仍以代理为主；代理不可读 `summary_key=no_flow_data` 且 `proxy_not_readable`）；`onsite` 直接为主（`primary=direct`，代理 `supplementary` 对照；直接不可读但代理可读则 `proxy_only_unknown` 不建主要结论）；`mixed` 返回 `primary=mixed`、`proxy_role=mixed_reference`、`direct_role=independent`、`summary_key=mixed_proxy_reference`（代理可读，直接不可读附 `direct_not_readable`；代理不可读时 `summary_key=no_flow_data`、`reason_codes` 含 `proxy_not_readable` 及直接不可读时的 `direct_not_readable`，`reason` 给原因，不把直接升格为整体）；`unknown` 代理只作补充参考，不硬称场外。`reason_codes` 另含 `config_role_*`；均无读数 `summary_key=no_flow_data`。旧字段 `flows.coverage/etf_proxy/daily/sample` 保持兼容。
+
 ## 9. 长期持有参考台指标口径（0.3.0 新增）
 
 实现：`server/longterm.py`（计算/接口）、`ingest/longterm_sources.py`（外部源抓取解析）、`ingest/longterm_refresh.py`（缓存刷新）。
@@ -354,6 +367,7 @@ python -m quant.backtest      # 只读数据库，重跑回测 → 自动回填 
 - 场外基金没有本地 `etf_share`/`etf_daily` 数据：直接口径会列入 `coverage.missing`，含场外基金时合计如实 `partial`/全 null、累计 `insufficient_history`、托底 0、广度/连续 `unavailable`——这是如实暴露覆盖缺口，不伪造。
 
 **场内 ETF 指数代理口径 `flows.etf_proxy`（t8 新增，`scope="tracked_index_etf_proxy"`，与直接口径并列、不覆盖）**：
+- 直接口径 `_build_flows` 与代理口径 `_build_etf_proxy` 共用同一组 `server/longterm.py` 助手（`_flow_intervals` 逐区间日度/跨期与可信度、`_flow_cumulative` 5/20 日累计、`_flow_streak` 连续天数、`_latest_trust` 最新区间 trust、`_topup_summary` 托底日、`_window_flow_sum`/`_flow_sum_on`/`_breadth_counts`/`_with_latest_interval` 明细持有口径），保证 span/可信度/累计/连续/托底/bridged 只维护一套实现、数值与旧版逐字段一致；指数注册表与别名统一由 `ingest/indices.py` 提供。
 - 跟踪指数：`supported` 基金映射的 distinct 指数（`tracked_index` 与 `manual_proxy` 均计入；unsupported/未识别不计），顺序同 `exposure.by_index`。
 - 代理 ETF：在本地 `etf_basic` 监测池中取 `index_name` 归一等于该指数的标的；优先 `grp="core"` 全部；该指数无 core 时用其余（watch）全部（`pool="watch_only"`）；都没有则 `pool="none"`、该指数 `unavailable`（不阻塞其它指数）。跨指数并集去重 `etf_codes`，每只只算一次。
 - 计算：用代理 ETF 的真实 `etf_share` 份额变化 × 当日 `etf_daily.close` 估算（同直接口径公式与 70% 可信度规则；`span_days=1` 才进累计/托底/广度/连续，跨期进 `bridged`）。
@@ -371,14 +385,51 @@ python -m quant.backtest      # 只读数据库，重跑回测 → 自动回填 
 - 回撤复核（`kind="drawdown_review"`）：`scope="holding"` 对每只 supported 且指数已解析、1 年回撤可得的基金一条（`drawdown_pct = drawdown_1y_pct`，负值）；`scope="portfolio_proxy"` 追加一条（代理不可得时 `status="not_evaluated"`）。触发条件 `−drawdown_pct ≥ drawdown_review_pct`（含等于）；未设阈值 → `not_configured`。以跟踪指数/组合代理回撤为代理，**未接入个人成本价与持仓市值，不计算个人账户持有收益回撤**，不是止损指令。
 - `message` 固定结构：「对象 + 事实读数 + 用户自设规则阈值 + 当前状态 +（用户自设规则，不构成投资建议）」；禁用词扫描：建议买入/建议卖出/买入建议/卖出建议/建议加仓/建议减仓/目标价/仓位建议/抄底/逃顶/必涨/稳赚 等，命中即失败（测试覆盖）。未配置 `policy` 时全部为未配置状态，不填默认阈值。
 
-### 9.7 F10 季报重仓解析（t9 修复 F2）
+### 9.7 判断支持 `judgment`（REVIEW_FIX_SPEC §1；纯新增，不改旧模块公式）
+
+三块判断只做公开数据档位归纳与「用户自设阈值 + 固定规则」的复核状态，不预测收益、不输出交易指令，不构成投资建议。`judgment.disclaimer`、`judgment.method`、`judgment.rebalance_review.note` 为固定文案；阈值 `T` 来自 `policy`（缺省/null 用默认，`source="default"|"policy"`，默认 30/70/50/50/80 依次为估值低/高、重复暴露、Top1、Top3）。
+
+**9.7.1 估值档位（`judgment.valuation[]`）**：输入为既有 `valuation[]` 的 `pe_percentile_pct`/`pb_percentile_pct`（1 位小数）、`pe_ttm`/`pb` 及来源/日/窗口，不重算分位。单指标 `tier`：当前值与分位均非 null 时 `pct ≤ low → low(-1)`、`pct ≥ high → high(+1)`、否则 `neutral(0)`（含等号）；当前值缺 → `insufficient`、`reason="value_missing"`；仅分位缺 → `insufficient`、`reason="percentile_missing"`。综合 `score = Σ 可得指标得分`（整数，缺失不参与、不按 0 计）；`score ≤ -1 → low`、`score = 0 → neutral`、`score ≥ 1 → high`、无任何可得指标 → `score=null`、`tier="insufficient"`。`basis` 为可得指标（PE 在前），`missing` 为不可得指标，二者并集恒为 `["pe","pb"]`；`as_of = max(可得指标 as_of)`，全缺为 null；`message` 由统一模板生成（含各指标分位/档位或数据不足原因、阈值来源、方向分歧提示、固定免责短语）。
+
+**9.7.2 集中度结论（`judgment.concentration`）**：输入为 `exposure.by_index`、`exposure.duplicate_exposure_pct`、`exposure.concentration`（未识别权重不进分母；`index_hhi`/`effective_n`/`top1_index_pct`/`top3_index_pct`/`top3_indices`/`coverage_pct` 直接复用）。`resolved_weight_pct=0`（`exposure.concentration.status=="unavailable"`）→ `status="unevaluated"`、`reason="no_resolved_exposure"`、数值全 null、`top3_indices=[]`、`coverage_pct=0.0`、`triggers=[]`、`partial_coverage=false`。否则（比较取 2 位小数暴露，含等号，容差 `1e-9`，按顺序）：
+
+1. 对每个 `fund_count ≥ 2` 且单指数 `weight_pct ≥ duplicate_exposure_review_pct` 的指数生成一条 `duplicate_index`（按暴露降序、代码升序）——**按单指数判定，不用 `duplicate_exposure_pct` 合计值代替**；
+2. `top1_index_pct ≥ top1_review_pct` → 一条 `top1`（带 Top1 指数）；
+3. `top3_index_pct ≥ top3_review_pct` → 一条 `top3`（index/index_code=null）。
+
+`triggers` 非空 → `elevated/偏高`，否则 `normal/正常`；`metrics.max_duplicate_index_pct = max(重复指数单指数暴露)`（无则 null）。`coverage_pct < 100` 时 `partial_coverage=true`、`message` 明写「仅基于已解析指数暴露（覆盖 X%），未解析权重不计入分子与分母，结论不代表整体组合」，顶层附 `JUDGMENT_COVERAGE_PARTIAL`（warn，scope `judgment:concentration`）；`coverage_pct=100` 或 `unevaluated` 时为 false。
+
+**9.7.3 增减仓复核（`judgment.rebalance_review`）**：对每个已纳入持有指数一条 `items[]`（顺序同 `exposure.by_index`），条目相互独立不汇总方向。输入 `actual_pct=E_k`、`target_pct=policy.targets` 归一后、`D=deviation_pp=round(E_k−target,2)`、`T_dev=policy.deviation_pp`、`V=judgment.valuation` 综合档位、`C=judgment.concentration.status`。状态判定顺序（先到先得）：
+
+1. 无 `targets` 或该指数无目标 → `not_configured_target`/未配置目标（`target_pct/deviation_pp=null`、`missing=[]`、`matched_rules=[]`，即使 V/C 缺失也归此，不做个性化方向判定）；
+2. 目标存在但缺任一必需输入 → `insufficient_data`/数据不足，`missing[]` 依序包含：`deviation_pp`（T_dev 未配置）、`valuation`（V=insufficient）、`concentration`（C=unevaluated），列出全部缺失项，不输出方向提示；
+3. 输入齐全（`T_dev>0`）按固定规则（含等号）：
+   - R1：`D ≥ +T_dev` 且 `V=high` → `overweight_and_high_valuation`
+   - R2：`D ≥ +T_dev` 且 `C=elevated` → `overweight_and_elevated_concentration`
+   - R3：`D ≤ −T_dev` 且 `V=low` 且 `C=normal` → `underweight_low_valuation_normal_concentration`
+   - 命中 R1 或 R2 → `decrease_review`/「触发降低敞口复核」；否则命中 R3 → `increase_review`/「触发增加敞口复核」；否则 `none`/「无规则触发」（`matched_rules=[]`）。`matched_rules` 按 R1、R2、R3 顺序；`T_dev>0` 使 R1/R2 与 R3 不可能同时命中。
+
+| D | V | C | status | matched_rules |
+| --- | --- | --- | --- | --- |
+| D ≥ +T_dev | 偏高 | 正常 | decrease_review | R1 |
+| D ≥ +T_dev | 偏高 | 偏高 | decrease_review | R1, R2 |
+| D ≥ +T_dev | 中性或偏低 | 偏高 | decrease_review | R2 |
+| D ≥ +T_dev | 中性或偏低 | 正常 | none | — |
+| −T_dev < D < +T_dev | 任意可得 | 正常或偏高 | none | — |
+| D ≤ −T_dev | 偏低 | 正常 | increase_review | R3 |
+| D ≤ −T_dev | 偏低 | 偏高 | none | — |
+| D ≤ −T_dev | 中性或偏高 | 正常或偏高 | none | — |
+
+每项 `thresholds` 含 `deviation_pp`（值/来源：未配置 `{null,null}`，配置为 `{"policy"}`）与五个判断阈值（default/policy）；`deviation_threshold_pp` 即 T_dev（未配置 null）；`coverage_pct` 取集中度 metrics；`partial_coverage=true` 的 increase/decrease 文案在「覆盖 X%」后加注「集中度仅基于已解析指数暴露」。`summary` 恒含 `{total, increase_review, decrease_review, none, not_configured_target, insufficient_data}`，各状态计数之和=total。`message` 由模板生成；禁用词（去固定短语「不构成投资建议」、去空白、大小写不敏感）：建议买入/建议卖出/买入建议/卖出建议/建议加仓/建议减仓/建议调仓/建议持有/加仓/减仓/买入/卖出/推荐/应买/应卖/目标价/仓位建议/抄底/逃顶/必涨/稳赚/看多/看空，命中即失败（单测对 judgment 全部可见字符串扫描）。
+
+### 9.8 F10 季报重仓解析（t9 修复 F2）
 
 - 旧实现按固定下标 `cells[6]` 取「占净值比例」，在旧年度七列表格里取到的是第 7 列「持仓市值（万元）」（如 792,367.85），导致 588000 出现 `report_date=2025-12-31`、`top10_weight_pct=4122829.66` 的脏缓存且摘要仍显示成功。
 - 现实现（`parse_jjcc`）：只解析标题含「股票投资明细」的块；报告期取「截止至：<font>YYYY-MM-DD</font>」并与标题「YYYY年N季度」交叉校验；按 `<thead>` 表头列名映射列位置（`股票代码`/`股票名称`/`占净值比例` 必需，`序号` 可选；兼容旧年度七列与当期九列、空白/换行/百分比/千分位），不按固定下标猜列。
 - 值域校验（`validate_fund_holdings`，解析与读取旧缓存共用）：每只 `0 < weight_pct ≤ 100` 有限数；前十大合计 `0 < sum ≤ 100+0.5` 容差；`top10_weight_pct` 与个股合计一致（误差 ≤0.1）；股票代码 6 位不重复；报告期有效。出现异常巨值/负值/零值/非数字/列缺失/表头不识别/行单元格不足/报告期不一致 → 抛 `HoldingsParseError`（带原因），本次判失败：refresh 记入 `errors[]`、不写/不覆盖缓存、有效旧缓存保留（标 `carried_from`）、坏旧缓存丢弃；摘要成功计数只统计本次成功条数（不把失败/沿用旧缓存算成功）。当年页面为空不是错误，回退上一年仅在当年为空且上一年解析成功时采用；任一年解析失败立即抛错，不静默回退。读取侧发现旧缓存异常值 → 不展示、不参与重叠，列入 `invalid_fund_codes/invalid_holdings` + `FUND_HOLDINGS_INVALID` warning。
 - 真实页面实测：588000 2025 七列 → 10.42/9.54/8.90…合计 54.23%（2025-12-31）；2026 九列 → 寒武纪 9.61、合计 58.92%（2026-09-30）；510300 2025 → 22.74%、2026 → 22.51%。fixture 持久化在 `scripts/fixtures/jjcc_*.txt`，确定性测试见 `scripts/test_longterm.py`。
 
-### 9.8 已知限制（长期台）
+### 9.9 已知限制（长期台）
 
 - 场外基金无日度份额：直接资金面口径如实降级；`etf_proxy` 只是所跟踪指数场内 ETF 的份额代理，不代表场外基金真实申赎或账户。
 - 估值覆盖碎片化、跨源 PE 定义不同；股息率历史分位不可得；部分指数暂无估值。

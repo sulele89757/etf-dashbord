@@ -11,15 +11,12 @@ const state = {
   categories: null,
   review: null,
   selected: null,
-  sort: { key: 'net_flow', dir: -1 },
-  themeMode: 'auto'
+  sort: { key: 'net_flow', dir: -1 }
 };
 
 const charts = new Map();
 const failed = new Set();
 let overviewFailed = false;
-const THEME_KEY = 'ntd-theme';
-const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 const NF = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const STATE_LABEL = { pre: '盘前', open: '盘中', lunch: '午休', closed: '收盘' };
@@ -225,11 +222,16 @@ function renderStatus() {
     factGen.textContent = '—';
     conclusion.textContent = '基础信息接口 /api/meta 不可用，以下区块按各自接口独立渲染。';
   } else {
-    const st = marketState(m);
+    const metaState = marketState(m);
+    const localState = localMarketState();
+    // The badge, market state and refresh countdown must share one session state.
+    // A stale /api/meta snapshot (server TTL cache or a boundary just crossed) yields to the local Beijing clock.
+    const synced = metaState.value === localState;
+    const st = synced ? metaState : { value: localState, inferred: true };
     const fallbackLabel = st.value === 'closed' ? '收盘复盘'
       : st.value === 'open' ? '盘中快照'
       : st.value === 'lunch' ? '午间休市' : '盘前';
-    const modeLabel = m.mode_label || fallbackLabel;
+    const modeLabel = (synced && m.mode_label) ? m.mode_label : fallbackLabel;
     badge.textContent = modeLabel;
     if (st.value === 'closed') {
       badge.classList.add('badge-review');
@@ -250,7 +252,7 @@ function renderStatus() {
     factDate.textContent = m.trade_date || '—';
     factState.textContent = (STATE_LABEL[st.value] || '未知') + (st.inferred ? '（推断）' : '');
     factState.title = st.inferred
-      ? '接口未返回 market_state，按本地时钟与交易日推断'
+      ? '接口状态缺失或与本地时钟不一致，按北京时间推断'
       : '来自 /api/meta 的 market_state';
     factCore.textContent = (m.core_etf_count === null || m.core_etf_count === undefined ? '—' : m.core_etf_count) + ' 只';
     factGen.textContent = (m.generated_at || '').replace('T', ' ').slice(0, 16) || '—';
@@ -1585,6 +1587,8 @@ function renderAll() {
 const REFRESH_PERIOD_MS = 60 * 1000;
 let nextRefreshAt = nextMinuteBoundary(Date.now());
 let refreshBusy = false;
+let tickerSession = null;
+let sessionRefreshPending = false;
 
 function nextMinuteBoundary(ms) {
   // Align to the next Beijing minute boundary. Beijing is UTC+8 (whole-hour offset),
@@ -1600,12 +1604,13 @@ function renderCountdown() {
   const box = document.getElementById('factRefresh');
   if (!box) return;
   const host = box.parentNode;
-  if (localMarketState() !== 'open') {
-    box.textContent = '休市暂停';
-    if (host) host.title = '盘前 / 午休 / 收盘期间数据不再变化，自动刷新已暂停；开盘后自动恢复';
+  const st = localMarketState();
+  if (st !== 'open') {
+    box.textContent = refreshBusy ? '刷新中' : '休市暂停';
+    if (host) host.title = '盘前 / 午休 / 收盘期间自动刷新暂停；开盘后自动恢复（按北京时间整分钟判定：11:31 起午休，15:01 起休市）';
     return;
   }
-  if (host) host.title = '交易时段每个北京时间整分钟（:00）自动刷新一次；盘中采集器每 5 分钟更新一次数据库；休市自动暂停';
+  if (host) host.title = '交易时段每个北京时间整分钟（:00）自动刷新一次；按整分钟判定：11:30 与 15:00 分钟段仍计入盘中（15:00 分钟段含收盘竞价后的整分切换），11:31 / 15:01 起暂停；盘中采集器每 5 分钟更新一次数据库；休市自动暂停';
   if (refreshBusy) {
     box.textContent = '刷新中';
     return;
@@ -1644,28 +1649,68 @@ async function refreshData() {
     }
     renderFooter();
     renderNotes();
+    renderStatus();
   } finally {
     refreshBusy = false;
     nextRefreshAt = nextMinuteBoundary(Date.now());
+    if (sessionRefreshPending) {
+      sessionRefreshPending = false;
+      refreshData();
+    }
     renderCountdown();
   }
 }
 
-function startRefreshTicker() {
-  nextRefreshAt = nextMinuteBoundary(Date.now());
-  renderCountdown();
-  window.setInterval(function () {
-    if (localMarketState() !== 'open') {
-      renderCountdown();
-      return;
-    }
-    if (refreshBusy) return;
-    if (Date.now() >= nextRefreshAt) {
-      refreshData();
-      return;
-    }
+function requestSessionRefresh() {
+  // One refresh per session boundary; if a minute refresh is in flight, run the boundary refresh right after it.
+  if (refreshBusy) {
+    sessionRefreshPending = true;
+    return;
+  }
+  refreshData();
+}
+
+function metaSessionStale() {
+  const m = state.meta;
+  const s = m && m.market_state;
+  if (s !== 'pre' && s !== 'open' && s !== 'lunch' && s !== 'closed') return false;
+  return s !== localMarketState();
+}
+
+function handleSessionTick() {
+  const st = localMarketState();
+  if (st !== tickerSession) {
+    // open -> lunch/closed: final refresh keeps the last snapshot and pulls the new market state.
+    // lunch/closed/pre -> open or a jump across states: refresh and restart the minute countdown.
+    tickerSession = st;
+    nextRefreshAt = nextMinuteBoundary(Date.now());
+    renderStatus();
     renderCountdown();
-  }, 250);
+    requestSessionRefresh();
+    return;
+  }
+  if (st !== 'open') {
+    renderCountdown();
+    return;
+  }
+  if (refreshBusy) return;
+  if (Date.now() >= nextRefreshAt) {
+    refreshData();
+    return;
+  }
+  renderCountdown();
+}
+
+function startRefreshTicker() {
+  const st = localMarketState();
+  nextRefreshAt = nextMinuteBoundary(Date.now());
+  tickerSession = st;
+  // A boot whose requests straddle a session boundary leaves an older meta snapshot behind the header.
+  // Sync the header to the local session first, then run one final refresh when the snapshot belongs to another session.
+  renderStatus();
+  renderCountdown();
+  if (metaSessionStale()) requestSessionRefresh();
+  window.setInterval(handleSessionTick, 250);
 }
 
 async function loadMeta() {
@@ -1773,42 +1818,16 @@ async function loadCategories() {
   }
 }
 
-function themeLabel() {
-  if (state.themeMode === 'auto') return '主题：跟随系统';
-  return state.themeMode === 'dark' ? '主题：深色' : '主题：浅色';
-}
-
-function applyTheme() {
-  const mode = state.themeMode;
-  const resolved = mode === 'auto' ? (darkQuery.matches ? 'dark' : 'light') : mode;
-  const changed = document.documentElement.dataset.theme !== resolved;
-  document.documentElement.dataset.theme = resolved;
-  document.getElementById('themeLabel').textContent = themeLabel();
-  if (changed) {
-    disposeCharts();
-    renderAll();
-  }
-}
-
 function bindTheme() {
-  const stored = window.localStorage.getItem(THEME_KEY);
-  if (stored === 'light' || stored === 'dark' || stored === 'auto') state.themeMode = stored;
-  const first = state.themeMode === 'auto' ? (darkQuery.matches ? 'dark' : 'light') : state.themeMode;
-  document.documentElement.dataset.theme = first;
-  document.getElementById('themeLabel').textContent = themeLabel();
-
-  document.getElementById('themeToggle').addEventListener('click', function () {
-    const order = ['auto', 'light', 'dark'];
-    state.themeMode = order[(order.indexOf(state.themeMode) + 1) % order.length];
-    window.localStorage.setItem(THEME_KEY, state.themeMode);
-    applyTheme();
+  // Theme persistence, cycling and system-mode fallback live in the shared theme module.
+  NTDTheme.create({
+    labelId: 'themeLabel',
+    toggleId: 'themeToggle',
+    onChange: function () {
+      disposeCharts();
+      renderAll();
+    }
   });
-
-  const onSystem = function () {
-    if (state.themeMode === 'auto') applyTheme();
-  };
-  if (darkQuery.addEventListener) darkQuery.addEventListener('change', onSystem);
-  else if (darkQuery.addListener) darkQuery.addListener(onSystem);
 }
 
 let resizeTimer = null;

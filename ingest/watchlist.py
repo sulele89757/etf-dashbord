@@ -16,29 +16,15 @@ import os
 import re
 from datetime import datetime
 
+from ingest.indices import BENCHMARK, INDEX_MAP
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HUJIN_POOL_PATH = os.path.join(ROOT, "assets", "huijin_pool.json")
 DEFAULT_WATCHLIST_PATH = os.path.join(ROOT, "assets", "watchlist.default.json")
 CONFIG_PATH = os.path.join(ROOT, "config", "watchlist.json")
 
-BENCHMARK = ("000001", "上证综指")
-
-# 跟踪指数名称 → 指数代码（新增指数在此登记；条目里也可用 index_code 单独指定）
-INDEX_MAP = {
-    "沪深300": "000300",
-    "上证50": "000016",
-    "中证500": "000905",
-    "中证1000": "000852",
-    "中证A500": "000510",
-    "科创50": "000688",
-    "创业板指": "399006",
-    "科创100": "000698",
-    "创业板50": "399673",
-    "上证180": "000010",
-    "上证180金融": "000018",
-    "深证100": "399330",
-    "中证800": "000906",
-}
+# 说明：BENCHMARK / INDEX_MAP 统一来自 ingest/indices.py（单一规范源），此处仅保留同名模块属性兼容旧引用；
+# 新增指数只在 ingest/indices.py 登记一次。
 
 
 def tcode_of(code: str) -> str:
@@ -47,6 +33,7 @@ def tcode_of(code: str) -> str:
 
 
 def _read_json(path: str) -> dict:
+    """读取 UTF-8 JSON 文件并返回对象；文件不存在/格式错误由调用方处理（本函数不做兜底）。"""
     with open(path, "r", encoding="utf-8") as fh:
         return json.load(fh)
 

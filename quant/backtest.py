@@ -266,6 +266,7 @@ class Obs:
 
     def __init__(self, day, index, time, amount, multiple, z, z_raw,
                  mean_multiple, bucket_ratio, truth, masked, small):
+        """保存单个 5 分钟桶的回测样本字段（日期/指数/时间/成交额与打分、真实与屏蔽标记等，仅内存计算用）。"""
         self.day = day
         self.index = index
         self.time = time

@@ -28,6 +28,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from quant import anomaly  # noqa: E402
+from ingest import indices as indices_mod  # noqa: E402
 from ingest import watchlist as watchlist_mod  # noqa: E402
 from ingest.source_tencent import fetch_snapshot  # noqa: E402
 from server.db import DB_PATH, connect  # noqa: E402
@@ -39,8 +40,11 @@ BACKTEST_PATH = os.path.join(ROOT, "quant", "backtest_result.json")
 TTL_SECONDS = 20
 
 app = FastAPI(title="国家队 ETF 资金监测看板", docs_url=None, redoc_url=None)
+# 全局写闸门（REVIEW_FIX2_SPEC §7 + captain t3 裁定）：只放行只读方法与已授权的写请求，未知写路由同样先验权限
+app.add_middleware(longterm_mod.WriteGateMiddleware)
 # 注册长期持有参考台路由（/api/longterm*）；既有路由、缓存与自选逻辑保持不变
 app.include_router(longterm_mod.router)
+app.add_exception_handler(longterm_mod.ConfigHTTPError, longterm_mod._config_http_error_handler)
 _cache: dict[str, tuple[float, object]] = {}
 _cache_lock = threading.Lock()
 _local = threading.local()
@@ -169,6 +173,7 @@ def bucket_minute_counts(day: str, code: str) -> dict[str, int]:
 
 
 def meta_value(key: str, default: str = "") -> str:
+    """读取 meta 表的单个键值；缺键返回 default（只读；调用方负责解析 JSON/数值）。"""
     row = db().execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else default
 
@@ -326,6 +331,7 @@ def share_trust(days: list[str]) -> dict:
 def api_meta():
     """页面基础信息：模式、交易日、指数目录、规则阈值、免责声明。"""
     def build():
+        """组装 /api/meta 响应体：指数目录按 etf_basic 实际分组计数，基准/映射取 meta 元数据，阈值取 quant 配置。"""
         base = etf_rows()
         indices: dict[str, int] = {}
         for row in base:
@@ -383,6 +389,7 @@ def api_overview(date: str | None = None):
     day = date or latest_trade_date()
 
     def build():
+        """组装 /api/overview 响应体：核心池分钟成交额合计、基准指数分时、当日/上一交易日/20 日累计及量价摘要。"""
         core = [r["ts_code"] for r in etf_rows("core")]
         per_minute = minute_series(day, core)
         times = sorted(per_minute)
@@ -471,6 +478,7 @@ def api_overview(date: str | None = None):
 def api_session_compare():
     """15 分钟分桶对照：放量日 vs 常态日的平均成交额与指数涨跌。"""
     def build():
+        """组装 /api/session-compare 响应体：按全天成交额排序取常态 5 日与放量 5 日，再逐桶计算均值与指数涨跌。"""
         core = [r["ts_code"] for r in etf_rows("core")]
         days = trade_dates(20)
         hist = history_buckets(days, core)
@@ -486,6 +494,7 @@ def api_session_compare():
         bench = meta_value("benchmark_code", "000001")
 
         def profile(dates: list[str]) -> dict:
+            """给定日期列表，逐 5 分钟桶计算平均成交额与基准指数同时点平均涨跌幅；返回 {buckets, avg_amount, avg_index_pct}。"""
             amounts: list[float] = []
             pcts: list[float] = []
             for bucket in buckets:
@@ -529,6 +538,7 @@ def api_indices(date: str | None = None):
     day = date or latest_trade_date()
 
     def build():
+        """组装 /api/indices 响应体：按指数汇总核心池/观察池 ETF，逐张卡片计算当日最新桶倍数、z、历史峰值与净申赎。"""
         cfg = anomaly.load_config()
         base = etf_rows()
         by_index: dict[str, list[str]] = {}
@@ -598,9 +608,21 @@ def api_indices(date: str | None = None):
 
 
 def index_code_of(index_name: str) -> str:
-    """指数名称 → 代码（与 ingest/build_db.py 的 INDEX_MAP 保持一致）。"""
-    mapping = json.loads(meta_value("index_map", "{}"))
-    return mapping.get(index_name, index_name)
+    """指数名称 → 指数代码：统一引用 canonical 指数注册表（ingest/indices.py）。
+
+    规范名/常见别名直接取 canonical 映射；仅对 canonical 未登记的旧库/自定义名称回退读取
+    `meta.index_map` 兼容历史数据库，仍未命中则原样返回名称（与既有回退语义一致）。
+    """
+    code = indices_mod.index_code_of_name(index_name)
+    if code != index_name or index_name in indices_mod.INDEX_REGISTRY or index_name in indices_mod.NAME_TO_CODE:
+        return code
+    try:
+        mapping = json.loads(meta_value("index_map", "{}"))
+    except (TypeError, ValueError):
+        mapping = {}
+    if isinstance(mapping, dict) and isinstance(mapping.get(index_name), str):
+        return mapping[index_name]
+    return index_name
 
 
 def active_net_buy(codes: list[str]) -> float | None:
@@ -676,6 +698,7 @@ def api_series(index_code: str, date: str | None = None):
     day = date or latest_trade_date()
 
     def build():
+        """组装 /api/series/{index_code} 响应体：校验指数存在后计算分钟成交额柱、5 分钟桶打分、指数分时线与当日红标。"""
         cfg = anomaly.load_config()
         code = index_code
         base = etf_rows()
@@ -727,6 +750,7 @@ def api_series(index_code: str, date: str | None = None):
 def api_topup():
     """托底信号：核心池日度净申赎 + 托底日样本 + 单只产品明细。"""
     def build():
+        """组装 /api/topup 响应体：核心池逐快照区间估算净申赎，跨期入 bridged，只有单日完整且可信区间计托底样本。"""
         cfg = anomaly.load_config()
         threshold = float(cfg.get("topup_threshold", 100.0))
         core = etf_rows("core")
@@ -754,6 +778,7 @@ def api_topup():
         excluded_periods = cfg.get("topup_excluded_periods") or []
 
         def in_excluded(day: str) -> bool:
+            """判断某交易日是否落在 topup_excluded_periods 的任一 {start,end} 排除区间内。"""
             return any(p["start"] <= day <= p["end"] for p in excluded_periods)
 
         days = []
@@ -842,6 +867,7 @@ def api_daily(date_from: str = "2023-10-01"):
     start = date_from
 
     def build():
+        """组装 /api/daily 响应体：按交易日汇总核心池成交额、份额估算净申赎与基准指数收盘（含当日最新分钟收盘）。"""
         core = [r["ts_code"] for r in etf_rows("core")]
         marks = ",".join("?" * len(core))
         amount_rows = db().execute(
@@ -911,6 +937,7 @@ def api_daily(date_from: str = "2023-10-01"):
 def api_categories(month: str | None = None):
     """按跟踪指数拆分的逐日净申赎矩阵（受份额快照覆盖范围限制）。"""
     def build():
+        """组装 /api/categories 响应体：仅取仍在 etf_basic 的标的与最近至多 30 个快照日，按指数与月份计算净申赎单元格。"""
         dates = sorted(r["trade_date"] for r in db().execute(
             "SELECT DISTINCT trade_date FROM etf_share ORDER BY trade_date DESC LIMIT 30"
         ).fetchall())
@@ -964,6 +991,7 @@ def api_categories(month: str | None = None):
 def api_backtest():
     """阈值校准结果（由 quant/backtest.py 产出 JSON，接口只读）。"""
     def build():
+        """读取 quant/backtest_result.json 并原样返回；文件缺失时返回空规则与「尚未运行回测校准」提示，不报 5xx。"""
         if not os.path.exists(BACKTEST_PATH):
             return {"rules": [], "chosen": {}, "daily": [], "message": "尚未运行回测校准"}
         with open(BACKTEST_PATH, "r", encoding="utf-8") as fh:
@@ -1004,6 +1032,7 @@ def api_review(date: str | None = None):
     day = date or latest_trade_date()
 
     def build():
+        """组装 /api/review 响应体：聚合指数卡片/总览摘要，给出量价结论、关键读数、大小盘分层与次日验证条件。"""
         cards = api_indices(day)["cards"]
         summary = api_overview(day).get("summary") or {}
         ratio_avg = summary.get("ratio_vs_avg20")
@@ -1106,6 +1135,7 @@ _rebuild_state: dict = {"running": False, "started_at": None, "finished_at": Non
 
 
 def _iso_now() -> str:
+    """当前本地时区时间的 ISO 8601 字符串（精确到秒；用于刷新/重建状态时间戳）。"""
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
@@ -1135,6 +1165,7 @@ def _run_rebuild() -> None:
 
 
 def _start_rebuild() -> bool:
+    """启动后台重建采集线程（先抢 _rebuild_lock 防并发）；已在运行时返回 False，成功启动返回 True，不阻塞 HTTP 请求。"""
     with _rebuild_lock:
         if _rebuild_state["running"]:
             return False
@@ -1174,7 +1205,7 @@ def api_watchlist(default: int = 0):
             updated = None
     return {
         "items": out,
-        "indexes": [{"name": n, "code": c} for n, c in sorted(watchlist_mod.INDEX_MAP.items())],
+        "indexes": [{"name": n, "code": c} for n, c in sorted(indices_mod.INDEX_MAP.items())],
         "updated_at": updated,
         "core_count": sum(1 for it in items if it["group"] == "core"),
         "watch_count": sum(1 for it in items if it["group"] == "watch"),
@@ -1197,17 +1228,8 @@ def api_watchlist_lookup(code: str):
     if not quote:
         raise HTTPException(status_code=404, detail=f"取不到 {code} 的行情，请确认是沪深上市的 ETF")
     name = quote.get("name") or code
-    guess = ""
-    for keyword, index_name in (
-        ("沪深300", "沪深300"), ("中证A500", "中证A500"), ("A500", "中证A500"),
-        ("上证50", "上证50"), ("中证500", "中证500"), ("中证1000", "中证1000"),
-        ("科创100", "科创100"), ("科创50", "科创50"), ("创业板50", "创业板50"),
-        ("创业板", "创业板指"), ("中证2000", "中证2000"), ("上证180", "上证180"),
-        ("深证100", "深证100"), ("中证800", "中证800"),
-    ):
-        if keyword in name:
-            guess = index_name
-            break
+    # 猜测统一走 canonical 指数注册表（ingest/indices.py），删除本文件内独立关键词表，避免与注册表漂移
+    guess = indices_mod.guess_index_name(name)
     return {"code": code, "tcode": tcode, "name": name, "index_guess": guess,
             "aum": to_yi((quote.get("market_cap_yi") or 0) * 1e8)}
 
@@ -1274,6 +1296,7 @@ if os.path.isdir(WEB_DIR):
         """
 
         async def get_response(self, path, scope):
+            """在 StaticFiles 原响应上追加 `Cache-Control: no-cache, must-revalidate`，使发版后普通刷新也能取到新静态资源。"""
             response = await super().get_response(path, scope)
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
             return response

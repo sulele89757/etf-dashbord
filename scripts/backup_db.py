@@ -17,6 +17,7 @@ BACKUP_DIR = os.path.join(ROOT, "data", "backups")
 
 
 def main() -> None:
+    """执行一次在线备份：读取 `--keep N`（默认 7），用 sqlite3 backup API 把只读源库复制到 data/backups 带时间戳文件，并仅保留最新 N 份旧备份。"""
     keep = 7
     if "--keep" in sys.argv:
         keep = int(sys.argv[sys.argv.index("--keep") + 1])

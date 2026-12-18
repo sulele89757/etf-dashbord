@@ -22,6 +22,7 @@ def api(path: str):
 
 
 def main() -> None:
+    """只读冒烟：按固定顺序 GET 既有业务接口与长期台 overview/refresh-status（可用 `--base` 指定临时端口服务），打印关键读数；不发 POST、不触发刷新、不写库。"""
     status, meta = api("/api/meta")
     print(f"[meta] {status} 交易日={meta['trade_date']} 核心池={meta['core_etf_count']} 指数类={len(meta['indices'])}")
 

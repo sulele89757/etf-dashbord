@@ -72,7 +72,7 @@ function createHarness(fetchImpl) {
     .replace(/^initTheme\(\);[\s\S]*loadWriteMode\(\)\.then\(loadOverview\);/m, '')
     + `\nObject.assign(window, { NTDCarried: { key: carriedKey, line: carriedLine },`
     + ' renderHoldings: (d) => renderAll(d) });\ninitTheme(); renderWriteMode(); loadWriteModeThen(loadOverview);', context);
-  const product = vm.runInContext('({ state, request, loadOverview, pollRefresh, showError, showToast, setLoadingUI, startRefresh, openFundEditor, closeFundEditor, fundEditor, editorDirty, editorPayload, pendingWrite, vm })', context);
+  const product = vm.runInContext('({ state, request: longtermApiRequest, loadOverview, pollRefresh, showError, showToast, setLoadingUI, startRefresh, openFundEditor, closeFundEditor, fundEditor, editorDirty, editorPayload, pendingWrite, vm })', context);
   context.window.api = product;
   let driver = {};
   const { state, loadOverview, showError } = product;

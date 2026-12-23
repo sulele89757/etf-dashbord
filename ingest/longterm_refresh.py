@@ -34,7 +34,9 @@ from server.db import DB_PATH  # noqa: E402
 TZ = timezone(timedelta(hours=8))
 CACHE_PATH = os.path.join(ROOT, "data", "longterm_market.json")
 STATUS_PATH = os.path.join(ROOT, "data", "longterm_refresh_status.json")
+STATUS_PATH_REF = None
 LOCK_PATH = CACHE_PATH + ".lock"
+LOCK_PATH_REF = None
 LOCK_STALE_SECONDS = 900  # 文件锁超过 15 分钟视为上次进程异常退出留下的残留
 MAX_WORKERS = 4
 
@@ -55,7 +57,7 @@ def cache_mtime_iso() -> str | None:
 def read_status_file() -> dict | None:
     """读取刷新状态文件；不存在或损坏返回 None。"""
     try:
-        with open(STATUS_PATH, "r", encoding="utf-8") as fh:
+        with open(STATUS_PATH_REF or STATUS_PATH, "r", encoding="utf-8") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
@@ -76,7 +78,7 @@ def _atomic_write_json(path: str, data) -> None:
 def _write_status(status: dict) -> None:
     """写刷新状态文件（失败不影响刷新主流程）。"""
     try:
-        _atomic_write_json(STATUS_PATH, status)
+        _atomic_write_json(STATUS_PATH_REF or STATUS_PATH, status)
     except OSError:
         pass
 
@@ -86,18 +88,19 @@ def acquire_file_lock():
 
     锁文件 mtime 超过 LOCK_STALE_SECONDS 视为残留并清理后重试一次。
     """
-    os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
+    lock_path = LOCK_PATH_REF or LOCK_PATH
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     for _ in range(2):
         try:
-            fd = os.open(LOCK_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
             try:
-                age = time.time() - os.path.getmtime(LOCK_PATH)
+                age = time.time() - os.path.getmtime(lock_path)
             except OSError:
                 continue
             if age > LOCK_STALE_SECONDS:
                 try:
-                    os.remove(LOCK_PATH)
+                    os.remove(lock_path)
                 except OSError:
                     return None
                 continue
@@ -120,7 +123,7 @@ def release_file_lock(fd) -> None:
         except OSError:
             pass
     try:
-        os.remove(LOCK_PATH)
+        os.remove(LOCK_PATH_REF or LOCK_PATH)
     except OSError:
         pass
 

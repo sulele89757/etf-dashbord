@@ -29,13 +29,14 @@ from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from ingest import indices as index_registry
 from ingest import longterm_refresh as refresh_mod
 from ingest.longterm_sources import SourceError, fetch_fund_basic, validate_fund_holdings
 from server.db import DB_PATH, connect
+from server import history as history_mod
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_REL = "config/funds.json"
@@ -3557,6 +3558,69 @@ def clear_overview_cache() -> None:
         _ov_cache["entry"] = None
 
 
+def _record_overview(result: dict, *, refresh: dict | None = None, source: str = "overview") -> None:
+    """仅保存已经生成的原始总览；空配置也留时点，未就绪或写盘失败不改变响应。"""
+    if result.get("state") not in ("ready", "empty_config"):
+        return
+    policy = (result.get("config") or {}).get("policy") or {}
+    context = {
+        "funds": [{"code": f.get("code"), "name": f.get("name"), "weight_pct": f.get("weight_pct"),
+                   "mapping_mode": f.get("mapping_mode"), "index_code": f.get("index_code")}
+                  for f in (result.get("funds") or [])],
+        "policy": policy, "judgment_thresholds": (result.get("judgment") or {}).get("thresholds", []),
+        "market_cache": (result.get("meta") or {}).get("market_cache") or {},
+        "refresh": refresh or {}, "source": source,
+    }
+    try:
+        history_mod.record("longterm", result, context=context, refresh=refresh, source=source)
+    except (history_mod.HistoryError, OSError, ValueError):
+        return
+
+
+def capture_overview() -> dict | None:
+    """刷新完成后记录新总览；失败轮次不能把旧缓存伪装成新快照。"""
+    try:
+        with open(_refresh_status_path(), "r", encoding="utf-8") as fh:
+            status = json.load(fh)
+        if not isinstance(status, dict) or status.get("cache_written") is not True:
+            return None
+        partial = status.get("partial") is True
+        result = get_overview()
+    except (ConfigError, OSError, ValueError, RuntimeError, TypeError):
+        return None
+    if result.get("state") not in ("ready", "empty_config"):
+        return None
+    _record_overview(result, refresh={"outcome": "partial" if partial else "cache_written", "cache_written": True})
+    return result
+
+
+def _refresh_status_path() -> str:
+    """状态路径优先沿用刷新模块实际写入位置，兼容独立采集进程。"""
+    return getattr(refresh_mod, "STATUS_PATH_REF", None) or refresh_mod.STATUS_PATH
+
+
+@router.get("/api/longterm/history")
+def api_longterm_history(response: Response):
+    """只读列表；不触发长期源刷新或额外生成总览。"""
+    try:
+        result = history_mod.list_snapshots("longterm")
+    except history_mod.HistoryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@router.get("/api/longterm/history/{snapshot_id}")
+def api_longterm_history_get(snapshot_id: str, response: Response):
+    """只读原总览（含历史生效阈值、名单、估值/风险原始读数）。"""
+    try:
+        result = history_mod.load_snapshot("longterm", snapshot_id)
+    except history_mod.HistoryError as exc:
+        raise HTTPException(status_code=404 if "不存在" in str(exc) else 503, detail=str(exc))
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
 # ---------------------------------------------------------------------------
 # 路由
 # ---------------------------------------------------------------------------
@@ -3777,7 +3841,9 @@ def api_longterm_write_session(request: Request):
 @router.get("/api/longterm")
 def api_longterm_overview():
     """长期持有参考台总览：只读本地库与缓存，一次返回页面全部数据。"""
-    return get_overview()
+    result = get_overview()
+    _record_overview(result)
+    return result
 
 
 @router.get("/api/longterm/refresh/status")
@@ -3803,7 +3869,7 @@ def api_longterm_refresh_status():
     ok_value = state.get("ok")
     message = state.get("message") or ""
     # 状态文件写着 running 但文件锁已不存在（且本进程没有在跑）→ 上次刷新进程异常退出，不无限显示「刷新中」
-    if running and not os.path.exists(refresh_mod.LOCK_PATH):
+    if running and not os.path.exists(getattr(refresh_mod, "LOCK_PATH_REF", None) or refresh_mod.LOCK_PATH):
         running = False
         ok_value = False
         message = "上次刷新未正常结束（旧缓存保留），请重新刷新"
@@ -3985,3 +4051,6 @@ def _run_refresh_bg(lock_fd: int) -> None:
             errors_count=int(status.get("errors_count") or 0),
         )
     clear_overview_cache()
+    # 只记录真正写入了新缓存且没有致命失败的轮次；partial 仍明确标记。
+    if status.get("cache_written") is True:
+        capture_overview()

@@ -335,6 +335,10 @@ class LauncherTests(unittest.TestCase):
                 if variant == "generate":
                     self.assertEqual(case["rc"], 0, f"{layout}/{kind}/{variant}: {case['output']}")
                     self.assertIn(expected, case["output"])
+                    if layout == "windows":
+                        self.assertIn(".env", case["output"])
+                    else:
+                        self.assertIn(case["env"].as_posix(), case["output"])
                     self.assert_valid_case(case, variant, host)
                 elif expected == "旧 .env 未指定代理写策略":
                     self.assertEqual(case["rc"], 0, f"{layout}/{kind}/{variant}: {case['output']}")

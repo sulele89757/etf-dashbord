@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import json
+import logging
+from contextlib import asynccontextmanager
 import os
 import re
 import sqlite3
@@ -19,7 +21,9 @@ import time
 from datetime import datetime
 from statistics import median
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -34,17 +38,44 @@ from ingest.source_tencent import fetch_snapshot  # noqa: E402
 from server.db import DB_PATH, connect  # noqa: E402
 # 长期持有参考台：独立路由模块（只读本地库与 data/ 下外部缓存），仅注册路由，不改既有 /api/* 语义
 from server import longterm as longterm_mod  # noqa: E402
+from server import history as history_mod  # noqa: E402
 
 WEB_DIR = os.path.join(ROOT, "web")
 BACKTEST_PATH = os.path.join(ROOT, "quant", "backtest_result.json")
 TTL_SECONDS = 20
+logger = logging.getLogger(__name__)
 
-app = FastAPI(title="国家队 ETF 资金监测看板", docs_url=None, redoc_url=None)
+@asynccontextmanager
+async def lifespan(_app):
+    """每次进程启动隔离上次历史；初始化和关停均不补抓外部数据。"""
+    _app.state.history_generation = history_mod.begin_session()
+    yield
+
+
+app = FastAPI(title="国家队 ETF 资金监测看板", docs_url=None, redoc_url=None, lifespan=lifespan)
 # 全局写闸门（REVIEW_FIX2_SPEC §7 + captain t3 裁定）：只放行只读方法与已授权的写请求，未知写路由同样先验权限
 app.add_middleware(longterm_mod.WriteGateMiddleware)
 # 注册长期持有参考台路由（/api/longterm*）；既有路由、缓存与自选逻辑保持不变
 app.include_router(longterm_mod.router)
 app.add_exception_handler(longterm_mod.ConfigHTTPError, longterm_mod._config_http_error_handler)
+
+
+@app.exception_handler(HTTPException)
+@app.exception_handler(RequestValidationError)
+async def history_read_error(request: Request, exc: Exception):
+    """历史读取即使失败也禁止复用响应，避免运行代次变化后留下不可用 ID。"""
+    if request.url.path.startswith(("/api/history/market/", "/api/longterm/history/")):
+        if isinstance(exc, HTTPException):
+            response = await http_exception_handler(request, exc)
+        else:
+            response = await request_validation_exception_handler(request, exc)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    if isinstance(exc, HTTPException):
+        return await http_exception_handler(request, exc)
+    return await request_validation_exception_handler(request, exc)
+
+
 _cache: dict[str, tuple[float, object]] = {}
 _cache_lock = threading.Lock()
 _local = threading.local()
@@ -380,7 +411,78 @@ def api_meta():
                 "categories": "按跟踪指数拆开，看当日钱落在哪一层，避免总量掩盖结构。",
             },
         }
-    return cached("meta", build)
+    value = cached("meta", build)
+    if not isinstance(value.get("generated_at"), str) or not value.get("trade_date"):
+        raise ValueError("基础信息缺少生成时间或交易日")
+    return value
+
+
+def _market_context() -> dict:
+    """记录取快照所用的名单与口径，不改变任何接口数值或时间。"""
+    meta = api_meta()
+    return {"watchlist": [dict(row) for row in etf_rows()], "rules": meta.get("rules", {}),
+            "benchmark": meta.get("benchmark", {})}
+
+
+def _record_market(payload: dict, *, source: str = "overview", refresh: dict | None = None) -> None:
+    """捕获完整快照失败时只记日志，不改变成功响应的状态码。"""
+    try:
+        history_mod.record("market", payload, context=_market_context(), source=source, refresh=refresh)
+    except (history_mod.HistoryError, OSError, ValueError, KeyError):
+        logger.error("市场快照未保存，当前读取仍可用", exc_info=True)
+
+
+def _market_bundle(overview: dict | None = None) -> dict:
+    """独立读取一组同口径接口，不读取客户端传来的历史数据，也不在内部重试。"""
+    overview = overview if overview is not None else api_overview()
+    complete = bool(overview.get("times"))
+    parts = {"overview": overview}
+    if complete:
+        try:
+            for key, builder in (("meta", api_meta), ("compare", api_session_compare), ("indices", api_indices),
+                                 ("topup", api_topup), ("daily", api_daily), ("categories", api_categories),
+                                 ("review", api_review)):
+                parts[key] = builder()
+            parts["series"] = {}
+            rows = parts["indices"].get("cards")
+            if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) and isinstance(r.get("index_code"), str) and r["index_code"] for r in rows):
+                raise ValueError("指数明细缺少代码")
+            if not isinstance(parts.get("series"), dict):
+                raise ValueError("分钟明细缺失")
+            for row in rows:
+                code = row.get("index_code")
+                if isinstance(code, str) and code and code not in parts["series"]:
+                    parts["series"][code] = api_series(code, overview["trade_date"])
+            if not all(row["index_code"] in parts["series"] for row in rows):
+                raise ValueError("分钟明细缺失")
+            parts["meta"] = {**parts["meta"], "series_index_code": next((row["index_code"] for row in rows
+                                                                       if row.get("alert_today")), rows[0]["index_code"])}
+        except Exception:
+            complete = False
+            logger.exception("市场快照未保存：部分接口未成功")
+    return {"snapshot_ready": complete, "trade_date": overview.get("trade_date"), **parts}
+
+
+@app.get("/api/history/market")
+def api_history_market(response: Response):
+    """历史列表与最近一次保存口径；读取历史本身不追加快照。"""
+    try:
+        result = history_mod.list_snapshots("market")
+    except history_mod.HistoryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.get("/api/history/market/{snapshot_id}")
+def api_history_market_get(snapshot_id: str, response: Response):
+    """返回原快照，不替换为当前数据库、名单或复盘。"""
+    try:
+        result = history_mod.load_snapshot("market", snapshot_id)
+    except history_mod.HistoryError as exc:
+        raise HTTPException(status_code=404 if "不存在" in str(exc) else 503, detail=str(exc))
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @app.get("/api/overview")
@@ -471,7 +573,17 @@ def api_overview(date: str | None = None):
                 "baseline_days": len(history_days),
             },
         }
-    return cached(f"overview:{day}", build)
+    value = cached(f"overview:{day}", build)
+    if not isinstance(value.get("times"), list):
+        raise ValueError("总览缺少分钟序列")
+    if date is None and value.get("times"):
+        try:
+            bundle = _market_bundle(value)
+            if bundle.get("snapshot_ready") is True:
+                _record_market(bundle)
+        except Exception:
+            logger.exception("行情快照捕获失败，当前读数仍可用")
+    return value
 
 
 @app.get("/api/session-compare")
@@ -603,7 +715,7 @@ def api_indices(date: str | None = None):
                 "latest_net_flow": net_flow,
                 "net_flow_status": net_flow_status,
             })
-        return {"trade_date": day, "cards": cards}
+        return {"trade_date": day, "cards": cards, "indices": cards}
     return cached(f"indices:{day}", build)
 
 
@@ -1124,7 +1236,10 @@ def api_review(date: str | None = None):
             "layers": layers,
             "next_day": next_day,
         }
-    return cached(f"review:{day}", build)
+    value = cached(f"review:{day}", build)
+    if not value.get("conclusion") or not isinstance(value.get("layers"), list):
+        raise ValueError("收盘复盘缺少结论或分层")
+    return value
 
 
 # ---------- 自选管理（watchlist）：配置在 config/watchlist.json，面板写入后后台重新采集 ----------
@@ -1141,6 +1256,7 @@ def _iso_now() -> str:
 
 def _run_rebuild() -> None:
     """后台线程：避开可能正在进行的采集（文件锁），再执行 build_db 并记录结果。"""
+    outcome, bundle = "rebuild_failed", None
     try:
         for _ in range(60):
             if not os.path.exists(DB_PATH + ".lock"):
@@ -1154,6 +1270,13 @@ def _run_rebuild() -> None:
             tail = [ln for ln in (proc.stdout or "").strip().splitlines() if ln.strip()][-2:]
             msg = ("新名单已生效：" + " / ".join(tail)) if tail else "新名单已生效"
             ok = True
+            outcome = "rebuild_succeeded"
+            _cache.clear()
+            try:
+                bundle = _market_bundle()
+            except Exception:
+                logger.exception("采集完成，但快照读取失败")
+                outcome, msg = "rebuild_unavailable", "采集完成，新数据已切换；本次未能取得完整快照，未追加。"
         else:
             raw = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
             msg = "采集失败（已保留旧数据）：" + (" / ".join(raw[-3:]) if raw else "未知错误")
@@ -1162,6 +1285,8 @@ def _run_rebuild() -> None:
         ok, msg = False, f"采集异常：{exc}"
     with _rebuild_lock:
         _rebuild_state.update(running=False, finished_at=_iso_now(), ok=ok, message=msg)
+    if bundle and bundle.get("snapshot_ready") is True:
+        _record_market(bundle, source="refresh", refresh={"outcome": outcome, "ok": True, "cache_written": False})
 
 
 def _start_rebuild() -> bool:
@@ -1262,6 +1387,8 @@ def api_watchlist_save(payload: dict = Body(...)):
         saved = watchlist_mod.save_watchlist(norm)
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=500, detail=f"保存名单失败：{exc}")
+    if ok:
+        _record_market(bundle, source="refresh", refresh={"outcome": outcome, "ok": ok, "cache_written": False})
     started = _start_rebuild()
     return {
         "ok": True, "saved": len(saved), "rebuild_started": started,

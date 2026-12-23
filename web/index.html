@@ -13,7 +13,7 @@
 <header class="topbar" id="topbar">
   <div class="topbar-main">
     <div class="brand">
-      <span class="pulse" id="pulse" aria-hidden="true"></span>
+      <span class="pulse is-idle" id="pulse" aria-hidden="true"></span>
       <h1>国家队 ETF 资金监测看板</h1>
       <span class="badge badge-idle" id="modeBadge">加载中</span>
       <span class="brand-sub" id="modeSub"></span>
@@ -28,6 +28,7 @@
       <div class="fact fact-refresh" title="交易时段每个北京时间整分钟（:00）自动刷新；盘前 / 午休 / 收盘暂停，开盘自动恢复"><span class="fact-k">下次刷新</span><span class="fact-v" id="factRefresh">--:--</span></div>
     </div>
     <div class="topbar-tools">
+      <button type="button" class="btn-theme" id="historyBtn" aria-haspopup="dialog" aria-controls="historyDrawer" aria-expanded="false">历史快照</button>
       <a class="btn-theme btn-help" id="longtermLink" href="/static/longterm.html?v=0.3.3" target="_blank" rel="noopener" title="长期持有参考台：持仓穿透、估值回撤、阶段资金面与自设规则">长期持有</a>
       <button type="button" class="btn-theme" id="watchBtn" title="管理跟踪的 ETF 名单">自选管理</button>
     <a class="btn-theme btn-help" id="helpLink" href="/static/glossary.html?v=0.3.3" target="_blank" rel="noopener" title="状态与名词解释">面板说明</a>
@@ -38,6 +39,20 @@
   </div>
   <p class="conclusion" id="conclusion">正在加载接口数据…</p>
 </header>
+
+<div class="history-facts hidden" id="facts" aria-label="历史回看读数">
+  <div class="fact"><span class="fact-k">交易日</span><span class="fact-v" id="factDate">—</span></div>
+  <div class="fact"><span class="fact-k">市场状态</span><span class="fact-v" id="factState">—</span></div>
+  <div class="fact"><span class="fact-k">核心池</span><span class="fact-v" id="factCore">—</span></div>
+  <div class="fact" data-history-fact="factTotal"></div>
+  <div class="fact" data-history-fact="factRatio"></div>
+  <div class="fact fact-time" data-history-fact="factGen"></div>
+  <div class="fact fact-refresh" data-history-fact="factRefresh"></div>
+</div>
+<div class="history-current hidden" id="historyCurrent" role="status">
+  <span id="historyCurrentText"></span>
+  <button type="button" class="btn-theme" id="historyReturn">返回当前看板</button>
+</div>
 
 <main class="wrap">
 
@@ -193,6 +208,21 @@
 </footer>
 
 <div class="drawer-mask hidden" id="watchMask"></div>
+<div class="drawer-mask hidden" id="historyMask"></div>
+<aside class="watch-drawer history-drawer hidden" id="historyDrawer" aria-hidden="true" aria-label="历史行情快照" role="dialog">
+  <header class="wd-head">
+    <div>
+      <h3>行情快照</h3>
+      <p class="wd-sub">程序本次运行期间保存的记录。回看保留当时行情与复盘，不重新计算，不改变当前数据或自选。</p>
+    </div>
+    <button type="button" class="wd-close" id="historyClose" aria-label="关闭历史快照">×</button>
+  </header>
+  <div class="wd-body">
+    <div class="history-note">仅在成功获取数据后保存；业务结果未变不重复记录。停服、重启或容器重建后不承诺保留旧运行的历史。</div>
+    <div class="wd-msg" id="history-message" role="status"></div>
+    <div class="history-list" id="historyList"></div>
+  </div>
+</aside>
 <aside class="watch-drawer hidden" id="watchDrawer" aria-hidden="true" aria-label="自选管理">
   <header class="wd-head">
     <div>

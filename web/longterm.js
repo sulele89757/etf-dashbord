@@ -35,7 +35,8 @@ const state = {
   summaryText: '',
   loadSeq: 0,
   write: { writable: false, policy: '', session: null, password: null },
-  carried: []
+  carried: [],
+  historyReadonly: false
 };
 
 function $(id) {
@@ -51,10 +52,11 @@ function appendChildren(node, children) {
 
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
+  const keepHidden = !state.historyReadonly;
   if (attrs) {
     for (const [key, value] of Object.entries(attrs)) {
       if (value === null || value === undefined || value === false) continue;
-      if (key === 'class') el.className = value;
+      if (key === 'class') el.setAttribute('class', value);
       else if (key === 'text') el.textContent = value;
       else if (key === 'style') {
         if (typeof value === 'string') el.style.cssText = value;
@@ -64,6 +66,7 @@ function h(tag, attrs, ...children) {
         for (const [evName, fn] of Object.entries(value)) el.addEventListener(evName, fn);
       } else if (value === true) el.setAttribute(key, '');
       else el.setAttribute(key, String(value));
+      if (keepHidden && key === 'class' && value.split(/\s+/).includes('hidden')) el.classList.add('hidden');
     }
   }
   appendChildren(el, children);
@@ -188,14 +191,29 @@ function initTheme() {
 /* charts */
 
 function disposeCharts() {
+  if (state.historyReadonly) return;
   if (state.proxyChart) {
     try {
-      state.proxyChart.dispose();
+      const el = $('proxyChart');
+      const chart = state.proxyChart;
+      state.proxyChart = null;
+      chart.dispose();
+      el.removeAttribute('_echarts_instance_');
+      el.replaceChildren();
     } catch (e) {
       /* ignore dispose failure */
     }
     state.proxyChart = null;
   }
+}
+
+function resizeProxy() {
+  if (!state.proxyChart) return;
+  try {
+    const chart = state.proxyChart;
+    const width = $('proxyChart').clientWidth;
+    if (width > 0) chart.resize({ width, height: 250 });
+  } catch (e) { /* best effort resize */ }
 }
 
 function drawProxyChart() {
@@ -215,7 +233,7 @@ function drawProxyChart() {
   const line = cssVar('--line', '#dfe3e9');
   const panel = cssVar('--panel', '#ffffff');
   try {
-    const chart = window.echarts.init(el, null, { renderer: 'canvas' });
+    const chart = window.echarts.init(el, null, { renderer: 'canvas', width: el.clientWidth, height: 250 });
     chart.setOption({
       animation: false,
       grid: { left: 8, right: 14, top: 14, bottom: 4, containLabel: true },
@@ -267,6 +285,9 @@ function drawProxyChart() {
       ]
     });
     state.proxyChart = chart;
+    if (window.ResizeObserver) new ResizeObserver((entries) => {
+      if (entries.some((entry) => entry.target === el) && state.proxyChart === chart) resizeProxy();
+    }).observe(el);
   } catch (e) {
     el.textContent = '图表渲染失败，代理水平最新读数见右侧指标。';
   }
@@ -274,7 +295,8 @@ function drawProxyChart() {
 
 /* api, loading and refresh */
 
-async function request(url, options = {}, timeoutMs = 30000) {
+// Private names avoid collisions with ids on this page and browser window request.
+async function longtermApiRequest(url, options = {}, timeoutMs = 30000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -343,6 +365,7 @@ function renderSkeleton(id, kind) {
 }
 
 function skeletonMode() {
+  if (state.historyReadonly) return;
   setMeta('holdingsMeta', '加载中…');
   setMeta('valuationMeta', '加载中…');
   setMeta('riskMeta', '加载中…');
@@ -358,6 +381,7 @@ function skeletonMode() {
 }
 
 function setLoadingUI() {
+  if (state.historyReadonly) return;
   setStateBadge('加载中', 'idle');
   $('asOfBadge').textContent = '数据截至 —';
   $('topNotices').replaceChildren();
@@ -380,8 +404,24 @@ function setLoadingUI() {
   skeletonMode();
 }
 
+function syncHistoryOnlyControls() {
+  $('historyCurrent').classList.toggle('hidden', !state.historyReadonly);
+  $('historyEdit').classList.toggle('hidden', !state.historyReadonly);
+}
+
 function updateRefreshButton() {
+  syncHistoryOnlyControls();
   const btn = $('refreshBtn');
+  btn.classList.toggle('hidden', Boolean(state.historyReadonly));
+  const edit = $('editFundsBtn');
+  edit.classList.toggle('hidden', Boolean(state.historyReadonly));
+  edit.hidden = Boolean(state.historyReadonly);
+  if (state.historyReadonly) {
+    btn.disabled = true;
+    btn.textContent = '只读回看';
+    btn.setAttribute('aria-busy', 'false');
+    return;
+  }
   const busy = state.loading || state.refreshing;
   btn.disabled = busy || !state.write.writable;
   btn.textContent = state.refreshing ? '刷新中…' : state.loading ? '加载中…' : state.write.writable ? '刷新长期数据' : '只读';
@@ -389,6 +429,7 @@ function updateRefreshButton() {
 }
 
 async function loadOverview(onFailure) {
+  if (state.historyReadonly) return;
   state.overviewFailures = state.overviewFailures || {};
   const seq = ++state.loadSeq;
   const prevData = state.data;
@@ -412,11 +453,12 @@ async function loadOverview(onFailure) {
   }
   let previousOverview = state.overview;
   try {
-    const data = await request(API + '/overview', { method: 'GET' }, 30000);
+    const data = await longtermApiRequest(API + '/overview', { method: 'GET' }, 30000);
     if (seq !== state.loadSeq) return;
     if (!data || typeof data !== 'object' || (data.state !== 'ready' && data.state !== 'empty_config')) {
       throw new Error('接口返回了无法识别的数据结构');
     }
+    state.historyReadonly = false;
     state.loading = false;
     const next = vm.stateForRender(data, seq);
     renderAll(data);
@@ -454,6 +496,7 @@ async function loadOverview(onFailure) {
 }
 
 function showError(err, fromRefresh = false, reloadHint = '加载失败，当前显示上次成功获取的数据') {
+  if (state.historyReadonly) return;
   const prev = state.data;
   const is422 = err && err.status === 422;
   const timeout = err && err.timeout;
@@ -520,6 +563,8 @@ function beginReload(onFailure) {
 }
 
 async function startRefresh() {
+  if (state.historyReadonly) return;
+  if (fundEditor.open) { showToast('持仓编辑尚未关闭，暂不启动刷新。', 'info'); return; }
   if (state.refreshing === true || state.loading === true || pendingWrite.action || sessionPromise) return;
   if (state.write.writable !== true) return;
   pendingWrite.action = 'refresh';
@@ -532,7 +577,7 @@ async function startRefresh() {
   updateRefreshButton();
   showToast('正在刷新长期持有数据（基金元数据 / 估值 / 成分 / 持仓）…', 'info', 0);
   try {
-    const res = await request(API + '/refresh', { method: 'POST', headers: writeHeaders() }, 15000);
+    const res = await longtermApiRequest(API + '/refresh', { method: 'POST', headers: writeHeaders() }, 15000);
     if (pendingWrite.ticket !== ticket || state.refreshing !== true) return;
     if (!res || res.started === false) {
       if (res && typeof res.status_url === 'string') { state.refreshStartedAt = Date.now(); state.pollUrl = res.status_url; pollRefresh(); return; }
@@ -556,6 +601,7 @@ async function startRefresh() {
 }
 
 async function pollRefresh() {
+  if (state.historyReadonly) return;
   if (!state.refreshing) return;
   if (!Number.isFinite(state.refreshStartedAt) || Date.now() - state.refreshStartedAt < 0) {
     state.refreshStartedAt = Date.now();
@@ -568,7 +614,7 @@ async function pollRefresh() {
   }
   let st;
   try {
-    st = await request(state.pollUrl || API + '/refresh/status', { method: 'GET' }, 15000);
+    st = await longtermApiRequest(state.pollUrl || API + '/refresh/status', { method: 'GET' }, 15000);
   } catch (err) {
     try {
       state.refreshing = false;
@@ -681,6 +727,45 @@ function renderAll(data) {
   const saved = vm.pending && vm.pending.seq === state.loadSeq ? vm.pending.saved : null;
   disposeCharts();
   state.proxySeries = null;
+  if (state.historyReadonly) {
+    $('loadingSec').classList.add('hidden');
+    $('errorSec').classList.add('hidden');
+    $('ltMain').setAttribute('aria-busy', 'false');
+    const disclaimer = typeof data.disclaimer === 'string' && data.disclaimer ? data.disclaimer : DEFAULT_DISCLAIMER;
+    $('topDisclaimer').textContent = disclaimer;
+    $('footerDisclaimer').textContent = disclaimer;
+    $('asOfBadge').textContent = '数据截至 ' + (data.as_of || '—');
+    renderFooterSources(data);
+    if (data.state === 'empty_config' || !Array.isArray(data.funds) || data.funds.length === 0) {
+      setStateBadge('历史 · 空配置', 'idle');
+      $('sections').classList.add('hidden');
+      $('factSec').classList.add('hidden');
+      $('faqSec').classList.add('hidden');
+      $('topNotices').replaceChildren();
+      $('emptySec').classList.remove('hidden');
+      $('emptyTitle').textContent = '该次快照没有配置基金';
+      $('emptyLead').textContent = '以下保留当时的空配置提示。历史回看不修改当前持仓。';
+      $('emptyMsg').textContent = warningList(data.warnings || []).join(' ');
+      $('emptyExample').textContent = EXAMPLE_CONFIG;
+      return;
+    }
+    $('emptySec').classList.add('hidden');
+    $('faqSec').classList.remove('hidden');
+    setStateBadge('历史快照 · 只读', 'idle');
+    $('factSec').classList.remove('hidden');
+    $('sections').classList.remove('hidden');
+    renderNotices(data);
+    renderFacts(data);
+    renderHoldings(data);
+    renderValuation(data);
+    renderRisk(data);
+    renderFlows(data);
+    renderDiscipline(data);
+    renderJudgment(data);
+    $('loadingSec').classList.add('hidden');
+    if (state.proxyChart) state.proxyChart.resize({ width: $('proxyChart').clientWidth, height: 250 });
+    return;
+  }
   if (saved && saved.proxySeries !== undefined) state.proxySeries = saved.proxySeries;
   $('loadingSec').classList.add('hidden');
   $('errorSec').classList.add('hidden');
@@ -693,6 +778,7 @@ function renderAll(data) {
   if (data.state === 'empty_config' || !Array.isArray(data.funds) || data.funds.length === 0) {
     renderEmpty(data);
     vm.finish(state.loadSeq);
+    $('loadingSec').classList.add('hidden');
     return;
   }
   $('emptySec').classList.add('hidden');
@@ -713,19 +799,19 @@ function renderAll(data) {
   renderDiscipline(data);
   renderJudgment(data);
   vm.finish(state.loadSeq);
+  $('loadingSec').classList.add('hidden');
 }
 
 function renderEmpty(data) {
   const view = vm.saved(data);
   setStateBadge('空配置', 'idle');
   state.proxySeries = null;
-  if (saved && saved.proxySeries !== undefined) state.proxySeries = saved.proxySeries;
   disposeCharts();
   $('sections').classList.add('hidden');
   $('factSec').classList.add('hidden');
   $('faqSec').classList.add('hidden');
   $('topNotices').replaceChildren();
-  const msgs = warningList(view.warnings || []);
+  const msgs = warningList((view && view.warnings) || []);
   $('emptyMsg').textContent = msgs.join(' ');
   $('emptyExample').textContent = EXAMPLE_CONFIG;
   $('emptySec').classList.remove('hidden');
@@ -1519,6 +1605,7 @@ function buildProxy(risk, proxyHint) {
 
 function renderRisk(data) {
   const risk = data.risk;
+  const saved = vm.pending && vm.pending.seq === state.loadSeq ? vm.pending.saved : null;
   state.proxySeries = null;
   if (saved && saved.proxySeries !== undefined) state.proxySeries = saved.proxySeries;
   disposeCharts();
@@ -2935,6 +3022,7 @@ function writeModeLabel() {
 }
 
 function renderWriteMode() {
+  if (state.historyReadonly) return;
   const w = state.write;
   const canWrite = w.writable === true && ['local', 'trusted_proxy'].includes(w.policy);
   if (w.policy === 'off') state.write.session = null;
@@ -2946,6 +3034,7 @@ function renderWriteMode() {
   }
   $('editFundsBtn').disabled = !canWrite;
   $('editFundsBtn').hidden = !canWrite;
+  $('editFundsBtn').classList.toggle('hidden', !canWrite || Boolean(state.historyReadonly));
   if (!canWrite) {
     state.write.session = null;
     const closing = document.querySelector('#fundEditDrawer:not(.hidden)');
@@ -2964,7 +3053,7 @@ function renderWriteMode() {
 
 async function loadWriteMode() {
   try {
-    const w = await request(API + '/write_policy', { method: 'GET' }, 15000);
+    const w = await longtermApiRequest(API + '/write_policy', { method: 'GET' }, 15000);
     if (!w || typeof w !== 'object') throw new Error('写策略接口未返回有效数据');
     state.write = { writable: w.writable === true && ['local', 'trusted_proxy'].includes(w.policy),
       policy: typeof w.policy === 'string' ? w.policy : '', session: null, password: null,
@@ -3078,7 +3167,7 @@ async function ensureWriteSession(retry = false) {
       return false;
     }
     try {
-      const lease = await request(API + '/write_session', { method: 'POST',
+      const lease = await longtermApiRequest(API + '/write_session', { method: 'POST',
         headers: { 'Content-Type': 'application/json', ...credentialHeaders(state.write.password) }, body: '{}' }, 15000);
       if (!lease || typeof lease.lease !== 'string' || !lease.lease
           || (typeof lease.session_header === 'string' && lease.session_header && lease.session_header !== state.write.sessionHeader)) throw new Error('未取得可用的短期写会话');
@@ -3395,7 +3484,7 @@ async function loadEditableConfig() {
   setDraftState('loading');
   editorSummary();
   try {
-    const data = await request(API + '/config', { method: 'GET' }, 15000);
+    const data = await longtermApiRequest(API + '/config', { method: 'GET' }, 15000);
     if (seq !== fundEditor.loadSeq) return;
     adoptConfig(data, false);
   } catch (err) {
@@ -3527,7 +3616,7 @@ async function fetchNewestConfig() {
   if (fundEditor.busy) return;
   editorStatus('正在重新读取最新配置（草稿仍保留）…', 'is-run');
   try {
-    const data = await request(API + '/config', { method: 'GET' }, 15000);
+    const data = await longtermApiRequest(API + '/config', { method: 'GET' }, 15000);
     const cfg = data && data.config;
     if (!cfg || !Array.isArray(cfg.funds) || typeof data.config_revision !== 'string' || !data.config_revision) throw new Error('最新读取未返回可用配置和版本');
     fundEditor.remote = { funds: cfg.funds, policy: cfg.policy, revision: data.config_revision };
@@ -3550,6 +3639,8 @@ function setConflictView() {
 }
 
 function openFundEditor() {
+  longtermHistory.view = null;
+  if (state.historyReadonly) return;
   if (state.write.writable !== true) { showToast('当前入口只读，无法打开编辑；检查顶部写模式与部署配置。', 'info', 6000); return; }
   if (state.refreshing) { showToast('正在刷新长期数据，请稍候再编辑持仓。', 'info', 5000); return; }
   if (fundEditor.open) return;
@@ -3568,8 +3659,10 @@ function openFundEditor() {
 }
 
 function closeFundEditor() {
+  longtermHistory.view = null;
   if (fundEditor.busy === true || pendingWrite.action || sessionPromise) return;
   if (fundEditor.open && editorDirty() && !window.confirm('草稿尚未保存，确认关闭并放弃本次页内草稿？可先取消并复制或导出。')) return;
+  longtermHistory.view = null;
   fundEditor.open = false;
   $('fundEditMask').classList.add('hidden');
   $('fundEditDrawer').classList.add('hidden');
@@ -3587,7 +3680,7 @@ async function lookupFundForEditor() {
   editorMsg('正在查询基金信息…', false);
   $('fundLookupBtn').disabled = true;
   try {
-    const info = await request(API + '/fund_lookup?code=' + encodeURIComponent(code), { method: 'GET' }, 30000);
+    const info = await longtermApiRequest(API + '/fund_lookup?code=' + encodeURIComponent(code), { method: 'GET' }, 30000);
     fundEditor.preview = info;
     if (fundEditor.draft.some(hasWeight)) $('fundWeightInput').value = '10';
     renderFundPreview();
@@ -3673,7 +3766,7 @@ async function saveFundEditor() {
   $('fundAuditBtn').style.display = 'none';
   setDraftState('saving', '正在保存持仓配置…');
   try {
-    const response = await request(API + '/config', {
+    const response = await longtermApiRequest(API + '/config', {
       method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...writeHeaders() },
       body: JSON.stringify({ config_revision: fundEditor.revision, config: editorPayload() })
     }, 20000);
@@ -3715,6 +3808,10 @@ async function saveFundEditor() {
 }
 
 function bindEvents() {
+  $('historyReturn').addEventListener('click', leaveLongtermHistory);
+  $('historyBtn').addEventListener('click', openLongtermHistory);
+  $('historyClose').addEventListener('click', closeLongtermHistory);
+  $('historyMask').addEventListener('click', closeLongtermHistory);
   $('refreshBtn').addEventListener('click', startRefresh);
   $('editFundsBtn').addEventListener('click', openFundEditor);
   $('fundEditClose').addEventListener('click', closeFundEditor);
@@ -3732,14 +3829,17 @@ function bindEvents() {
     const cancelledAction = pendingWrite.action;
     pendingWrite.action = null; pendingWrite.auth = false; pendingWrite.retry = false;
     state.write.session = null; state.write.password = null; renderWriteMode(); closeWriteAuth();
-    if (fundEditor.open) {
+  if (fundEditor.open) {
       editorStatus('已取消验证；草稿与版本未变，仍可导出或重试。', 'is-run');
     } else {
       showToast(cancelledAction === 'refresh' ? '已取消验证，未执行刷新。' : '已取消验证，未执行写操作。', 'info', 5000);
     }
   });
   $('writeAuthContinue').addEventListener('click', () => retryPendingWrite(false, !state.write.session));
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && fundEditor.open) closeFundEditor(); });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && fundEditor.open) closeFundEditor();
+    if (event.key === 'Escape' && longtermHistory.open) closeLongtermHistory();
+  });
   $('retryBtn').addEventListener('click', () => {
     beginReload((err) => {
       if (!$('fundEditDrawer').classList.contains('hidden')) showError(err);
@@ -3748,7 +3848,153 @@ function bindEvents() {
       }
     });
   });
-  window.addEventListener('resize', () => { if (state.proxyChart) { try { state.proxyChart.resize(); } catch (e) { /* best effort resize */ } } });
+  window.addEventListener('resize', resizeProxy);
+}
+
+const longtermHistory = { open: false, selected: null, view: null, viewTimer: null, viewToken: 0, reading: false };
+
+function markLongtermHistoryView() {
+  clearTimeout(longtermHistory.viewTimer);
+  longtermHistory.viewTimer = null;
+  if (!longtermHistory.open || !state.historyReadonly || !longtermHistory.selected) return;
+  const selectedId = longtermHistory.selected;
+  const chosen = Array.from($('historyList').children).find((b) => b.dataset.id === selectedId);
+  if (chosen) chosen.classList.add('is-active');
+  if (longtermHistory.view && state.data === longtermHistory.view) {
+    $('historyCurrent').classList.remove('hidden');
+    $('historyEdit').classList.remove('hidden');
+    $('historyMessage').textContent = '只读回看：保留原规则、数据时点和来源缺口，未重新计算。';
+    longtermHistory.view = null;
+  }
+}
+
+function closeLongtermHistory() {
+  longtermHistory.open = false;
+  clearTimeout(longtermHistory.viewTimer);
+  longtermHistory.viewTimer = null;
+  $('historyDrawer').classList.add('hidden');
+  $('historyDrawer').setAttribute('aria-hidden', 'true');
+  $('historyMask').classList.add('hidden');
+  $('historyBtn').setAttribute('aria-expanded', 'false');
+  $('historyBtn').focus();
+}
+
+async function loadLongtermHistoryList() {
+  $('historyList').replaceChildren();
+  $('historyMessage').textContent = '正在读取本地记录…';
+  try {
+    const data = await longtermApiRequest(API + '/history', { method: 'GET' }, 15000);
+    if (!Array.isArray(data.snapshots)) throw new Error('历史列表结构无法识别');
+    data.snapshots.forEach((entry) => {
+      const context = entry.context || {};
+      const btn = h('button', { type: 'button', class: 'history-item' + (entry.id === longtermHistory.selected ? ' is-active' : ''), dataset: { id: entry.id } },
+        h('strong', null, fDateTime(entry.observed_at)),
+        h('span', null, entry.identity?.[0] === 'config' ? '空配置快照' : '基金 ' + String(context.funds?.length || 0) + ' 只 · ' + (context.source === 'refresh' ? '刷新后留档' : '读取时留档')),
+        h('span', null, ['cache_written', 'partial'].includes(context.refresh?.outcome) ? (context.refresh.outcome === 'partial' || context.market_cache?.stale || context.market_cache?.config_match === false ? '部分来源有缺口；按保存的原读数与提示查看' : '刷新完成后的结果') : '沿用已保存口径；不保证为最新'));
+      btn.addEventListener('click', () => { if (!state.refreshing) openLongtermSnapshot(entry.id); });
+      $('historyList').append(btn);
+    });
+    if (!data.snapshots.length) $('historyMessage').textContent = '本次运行还没有保存长期快照。成功读取总览或写入新缓存后，可在这里回看。';
+    else if (!longtermHistory.selected) $('historyMessage').textContent = '选择一条记录查看当时的持仓、规则与结论。';
+  } catch (err) { $('historyMessage').textContent = '历史列表读取失败：' + (err.message || '未知错误') + '。当前读数不受影响。'; }
+}
+
+async function openLongtermHistory() {
+  if (state.refreshing) { showToast('长期刷新进行中，完成后再打开历史快照。', 'info'); return; }
+  if (pendingWrite.action || sessionPromise || fundEditor.open) { showToast('请先完成或关闭当前的持仓编辑、写入授权。', 'info'); return; }
+  clearTimeout(longtermHistory.viewTimer);
+  longtermHistory.viewTimer = null;
+  longtermHistory.open = true;
+  const token = longtermHistory.viewToken;
+  $('historyDrawer').classList.remove('hidden');
+  $('historyDrawer').setAttribute('aria-hidden', 'false');
+  $('historyMask').classList.remove('hidden');
+  $('historyBtn').setAttribute('aria-expanded', 'true');
+  await loadLongtermHistoryList();
+  if (token !== longtermHistory.viewToken || state.historyReadonly || !longtermHistory.open) return;
+  $('historyClose').focus();
+}
+
+async function openLongtermSnapshot(id) {
+  if (!longtermHistory.open || state.refreshing || pendingWrite.action || sessionPromise || fundEditor.open) return;
+  longtermHistory.selected = id;
+  if (state.historyReadonly) $('historyReturn').focus();
+  $('historyMessage').textContent = '正在读取原始快照…';
+  const token = ++longtermHistory.viewToken;
+  longtermHistory.reading = true;
+  try {
+    const data = await longtermApiRequest(API + '/history/' + encodeURIComponent(id), { method: 'GET' }, 30000);
+  if (token !== longtermHistory.viewToken || longtermHistory.selected !== id || state.refreshing || pendingWrite.action || sessionPromise || fundEditor.open) return;
+  clearTimeout(longtermHistory.viewTimer);
+  longtermHistory.viewTimer = null;
+    const p = data.payload;
+    if (!p || !['ready', 'empty_config'].includes(p.state) || !Array.isArray(p.funds) || typeof p.as_of !== 'string') throw new Error('快照内容不完整');
+    const sameEmpty = state.data && state.data.state === 'empty_config' && state.data === longtermHistory.view && p.state === 'empty_config';
+    const seq = ++state.loadSeq;
+    vm.pending = null;
+    state.historyReadonly = true;
+    longtermHistory.open = false;
+    longtermHistory.reading = false;
+    hideToast();
+    state.loading = false;
+    state.data = p;
+    longtermHistory.view = p;
+    state.carried = [];
+    $('historyCurrentText').textContent = '回看 ' + fDateTime(data.snapshot.observed_at) + ' 的保存记录；不保证为最新。';
+    $('historyCurrent').classList.remove('hidden');
+    $('historyEdit').classList.remove('hidden');
+    $('historyDrawer').classList.add('hidden');
+    $('historyDrawer').setAttribute('aria-hidden', 'true');
+    $('historyMask').classList.add('hidden');
+    $('historyBtn').setAttribute('aria-expanded', 'false');
+    updateRefreshButton();
+    try { renderAll(p); }
+    catch (err) {
+      state.historyReadonly = false;
+      longtermHistory.selected = null;
+      updateRefreshButton();
+      await loadOverview();
+      await loadLongtermHistoryList();
+      throw err;
+    }
+    if (p.state !== 'empty_config') longtermHistory.view = null;
+    if (sameEmpty) {
+      $('historyCurrent').classList.remove('hidden');
+      $('historyEdit').classList.remove('hidden');
+    }
+    markLongtermHistoryView();
+  } catch (err) { $('historyMessage').textContent = '该快照无法读取：' + (err.message || '未知错误') + '。未替换当前持仓。'; }
+  finally { if (token === longtermHistory.viewToken) longtermHistory.reading = false; }
+}
+
+async function leaveLongtermHistory() {
+  if (state.refreshing) { showToast('请等待当前长期刷新完成。', 'info'); return; }
+  if (pendingWrite.action || sessionPromise || fundEditor.open) { showToast('请先完成或关闭当前的持仓编辑、写入授权。', 'info'); return; }
+  longtermHistory.viewToken += 1;
+  longtermHistory.reading = false;
+  longtermHistory.open = false;
+  clearTimeout(longtermHistory.viewTimer);
+  longtermHistory.viewTimer = null;
+  longtermHistory.view = null;
+  longtermHistory.selected = null;
+  $('historyCurrent').classList.add('hidden');
+  $('historyEdit').classList.add('hidden');
+  $('historyDrawer').classList.add('hidden');
+  $('historyDrawer').setAttribute('aria-hidden', 'true');
+  $('historyMask').classList.add('hidden');
+  $('historyBtn').setAttribute('aria-expanded', 'false');
+  state.historyReadonly = false;
+  state.data = null;
+  state.overview = null;
+  state.loadSeq += 1;
+  updateRefreshButton();
+  await loadWriteMode();
+  await loadOverview();
+  if (state.data && state.data.state === 'ready' && !state.historyReadonly) {
+    $('factSec').classList.remove('hidden');
+    $('faqSec').classList.remove('hidden');
+    $('sections').classList.remove('hidden');
+  }
 }
 
 initTheme();

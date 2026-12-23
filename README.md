@@ -15,6 +15,12 @@
 [`docs/REVIEW_FIX_SPEC.md`](docs/REVIEW_FIX_SPEC.md)。
 第二轮修复的并发、写保护与口径增补见 [`docs/REVIEW_FIX2_SPEC.md`](docs/REVIEW_FIX2_SPEC.md)。
 
+### 运行期间的历史回看
+
+主看板与长期台顶部都有「历史快照」。成功读取后自动保存本地原始记录：主看板保留当时的行情、复盘和规则，长期台保留当时持仓、计算结果、判断阈值和政策；结果变化时追加记录，已经保存的旧记录不会被新数据替换。长期台刷新部分成功时，原始缺口和失败提示一起保留；未就绪或不完整的结果不当作有效快照。
+
+历史抽屉选择记录后会收起列表，保留顶部只读条与保存时点；想要回看另一份就再次打开「历史快照」。只读查看不触发刷新、不轮换到当前持仓，隐藏编辑入口并禁用刷新。返回当前后恢复读写入口，重新按当前配置和公开数据读取；刷新成功后也会尝试重载当前页。历史存放在 `data/history/`，按本次服务进程隔离，旧记录不会在重启后自动作为当前值显示；不保证停服、重启或容器重建后的历史。现有默认页面读取直接留档；行情查询可用 `date` 回看指定交易日的数据，但不会因此追加实时快照。选用历史记录时页头明确显示保存时间，关闭列表后可继续查看该只读快照，点「返回当前」恢复当前数据。
+
 ## 技术栈
 
 | 层 | 选型 | 说明 |
@@ -69,8 +75,10 @@ python -m ingest.longterm_refresh
 | `python -m ingest.build_db --offline` | 不抓数据；重建空表并回灌旧 `etf_share`（静态快照优先），不会删光旧份额历史 |
 | `python -m quant.backtest` | 跑 20 交易日回放，校准阈值并生成 `quant/backtest_result.json` |
 | `python -m ingest.longterm_refresh` | 刷新长期持有参考台外部缓存 `data/longterm_market.json`（基金元数据/估值/分位/前十大/季报重仓/10Y 国债）；只有合法未覆盖记 `not_covered`，其余失败按分区/键沿用旧缓存并标 `carried_from`、记 `errors[]`，摘要只计本次成功；有失败项时 `ok=false, partial=true, cache_written=true` 且 CLI 退出码 1，不写数据库 |
+| `python scripts/test_history.py` | 仅使用临时目录、合成数据，检查快照写入、幂等、只读索引和失败恢复 |
 | `python scripts/test_longterm.py` | 长期台后端只读测试（31 组，默认离线且 1 组真库样例按环境跳过；含配置校验、空配置、坏配置 422、权重／政策归一与可信映射指纹、缓存失配与沿用、刷新计划及失败保留、等权／目标偏离、估值降级、样本短／stale／覆盖不全、未知指数、判断支持与资金面呈现和合规扫描；`--live` 另加 1 组在线 F10 实测） |
 | `python scripts/test_longterm_editor.py` | 临时目录、合成缓存与桩源回归自动／手动指数、修订冲突、写策略与短期会话；自选接口共用桩上下文，不读写运行期资金配置或数据库 |
+| `python scripts/test_history.py` | 隔离目录检查原样留档、幂等与摘要校验、变化追加、快照损坏与重启代的处理、失败不覆盖原记录 |
 | `python scripts/test_share_history.py` | 离线 `unittest` 验证重建时旧份额保留、静态优先、幂等与损坏中止；静态清单与旧库均为自建合成夹具，连副本也不读取真实库，不联网 |
 | `node scripts/test_longterm_reload.cjs` | Node 隔离回归刷新终态与页面重读的分别反馈、失败保留旧数据与草稿、阻止重读与误归因轮询失败 |
 | `python scripts/test_deploy_launcher.py` | 临时项目根实际执行 PowerShell／POSIX 启动脚本；假 Docker 仅记录调用、检查环境和健康检查，只读验证两种部署的 Compose 配置与端口，不启动真实服务 |
@@ -84,7 +92,7 @@ python -m ingest.longterm_refresh
 
 1. **盘中总览** — 20 只核心 ETF 的 1 分钟成交额合计柱 + 上证综指分时线（双轴）；
    三条累计曲线（今日 / 上一交易日 / 过去 20 日同时点均值）；两张 15 分钟分桶对照
-   （历史放量日 vs 常态日）。
+   （历史放量日 vs 常态日）。桌面窄窗中的图表与卡片同步收缩；移动端保留原来的图表高度和复盘卡片排版。主图在重绘和窗口变化后同步画布尺寸；长期台的代理走势图随卡片缩放，报告图表保留内部横向滚动。面板说明的导航在窄窗自动换行。
 2. **分指数异动** — 13 张跟踪指数卡片，显示放量倍数、对数正态 z、**主动净买入（方向）**、
    三态亮灯（正在放量 / 今日曾触发 / 常态）、当日净申赎；点击卡片联动切换中间的分钟柱
    与分时线，红标保留全天。卡片核心池优先，没有核心池标的的指数（中证A500）标 `watch_only`。
@@ -346,7 +354,8 @@ etf-dashboard/
 ├── config/funds.example.json # 长期持有参考台配置示例（复制为 config/funds.json 后修改，后者已 gitignore）
 ├── config/watchlist.json     # 运行期自选名单（首次运行自动生成，面板「自选管理」维护）
 ├── data/dashboard.db         # SQLite（采集生成，已 gitignore）
-├── data/longterm_market.json # 长期台外部数据缓存（刷新脚本生成，已 gitignore；只读服务端）
+│   ├── history/                 # 本次运行的只读历史快照与索引（成功后写入，停服/重启后不承诺恢复）
+│   └── longterm_market.json     # 长期台外部数据缓存（刷新脚本生成，已 gitignore；只读服务端）
 ├── deploy/                   # Dockerfile / compose / Caddyfile / entrypoint.sh / up 脚本 / .env 示例
 ├── docs/                     # 接口契约、数据源、算法、回测报告、长期台规格与 REVIEW_FIX / REVIEW_FIX2 修复口径与验收
 ├── ingest/                   # 免费源采集（新浪 / 腾讯 / 东财兜底）与落库；indices.py 为规范指数注册表；longterm_refresh/sources 为长期台刷新

@@ -21,6 +21,7 @@
       <span class="brand-sub" id="asOfBadge">数据截至 —</span>
     </div>
     <div class="topbar-tools lt-tools">
+      <button type="button" class="btn-theme" id="historyBtn" aria-expanded="false" aria-controls="historyDrawer">历史快照</button>
       <a class="btn-theme btn-help" id="backLink" href="/">← 盘中看板</a>
       <a class="btn-theme btn-help" href="/static/glossary.html?v=0.3.3#longterm" target="_blank" rel="noopener">指标说明</a>
       <button type="button" class="btn-theme" id="editFundsBtn" aria-label="编辑我的长期持仓">编辑持仓</button>
@@ -33,6 +34,11 @@
 </header>
 
 <main class="wrap lt-wrap" id="ltMain" tabindex="-1" aria-busy="true">
+  <div class="lt-history-current hidden" id="historyCurrent" role="status">
+    <span id="historyCurrentText"></span>
+    <button type="button" class="lt-btn" id="historyReturn">返回当前持仓</button>
+  </div>
+  <div class="lt-history-note hidden" id="historyEdit">历史模式只读：不修改当前持仓，不触发长期刷新；下方保留保存时的规则、原读数及数据缺口说明。</div>
   <div class="lt-notices" id="topNotices" aria-live="polite"></div>
 
   <section class="lt-factbar hidden" id="factSec" aria-label="数据概况">
@@ -248,6 +254,21 @@
   <div class="wd-status hidden" id="fundEditStatus" role="status" aria-live="polite"></div>
 </aside>
 
+<div class="drawer-mask hidden" id="historyMask"></div>
+<aside class="watch-drawer history-drawer hidden" id="historyDrawer" aria-hidden="true" role="dialog" aria-label="长期台历史快照">
+  <header class="wd-head">
+    <div>
+      <h3>长期读数与规则</h3>
+      <p class="wd-sub">回看已保存的原始结果，不拿今天的行情补算。时间、基金和规则都与当时的记录一起保留。</p>
+    </div>
+    <button type="button" class="wd-close" id="historyClose" aria-label="关闭历史快照">×</button>
+  </header>
+  <div class="wd-body">
+    <div class="history-note">程序持续运行期间保留；停服、重启或容器重建后不承诺恢复。历史模式不能保存持仓、获取刷新授权或启动刷新。</div>
+    <div class="wd-msg" id="historyMessage" role="status"></div>
+    <div class="history-list" id="historyList"></div>
+  </div>
+</aside>
 <script src="/static/vendor/echarts.min.js"></script>
 <script src="/static/theme.js?v=0.3.3"></script>
 <script src="/static/carried.js?v=0.3.3"></script>

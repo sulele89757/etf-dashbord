@@ -91,10 +91,17 @@ def _read_index(kind: str) -> dict:
     return value
 
 
+def _ensure_dir() -> None:
+    """启动、首次读取或写入前创建独立快照目录，不依赖之前已有历史文件。"""
+    HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+
+
 def _start_generation(kind: str) -> str:
     """进程启动时预留独立代次，不在重启后复用任何旧索引中的快照。"""
     generation = os.urandom(12).hex()
     with _locks[kind]:
+        # 镜像升级后首次启动可能还没有挂载卷里的 history 子目录。
+        _ensure_dir()
         if _index_path(kind).exists():
             # 上次正常退出或残留的旧索引不删除，但也不能成为本进程的活跃历史。
             _read_index(kind)
@@ -155,6 +162,7 @@ def record(kind: str, payload: dict, *, context: dict | None = None,
         if refresh:
             entry["refresh"] = refresh
         # 旧文件先于索引落盘；同摘要不同上下文不覆盖原文件。
+        _ensure_dir()
         name = f"{kind}-{snapshot_id}-{digest}.json"
         path = HISTORY_DIR / name
         if path.exists():

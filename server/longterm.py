@@ -3610,6 +3610,25 @@ def api_longterm_history(response: Response):
     return result
 
 
+@router.get("/api/longterm/history/days/{day}")
+def api_longterm_history_day(day: str, response: Response):
+    """同自然日回看只读，不建立新快照，也不从现存配置推算当时结果。"""
+    if len(day) != 10:
+        raise HTTPException(status_code=404, detail="该自然日本次运行没有可回看记录")
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+        group = next((g for g in history_mod.list_snapshots("longterm")["days"] if g["day"] == day), None)
+        if group is None:
+            raise HTTPException(status_code=404, detail="该自然日本次运行没有可回看记录")
+        items = [history_mod.load_snapshot("longterm", item["id"])["snapshot"] for item in group["snapshots"]]
+    except history_mod.HistoryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="该自然日本次运行没有可回看记录")
+    response.headers["Cache-Control"] = "no-store"
+    return {"day": day, "snapshots": items}
+
+
 @router.get("/api/longterm/history/{snapshot_id}")
 def api_longterm_history_get(snapshot_id: str, response: Response):
     """只读原总览（含历史生效阈值、名单、估值/风险原始读数）。"""

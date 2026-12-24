@@ -413,9 +413,6 @@ function updateRefreshButton() {
   syncHistoryOnlyControls();
   const btn = $('refreshBtn');
   btn.classList.toggle('hidden', Boolean(state.historyReadonly));
-  const edit = $('editFundsBtn');
-  edit.classList.toggle('hidden', Boolean(state.historyReadonly));
-  edit.hidden = Boolean(state.historyReadonly);
   if (state.historyReadonly) {
     btn.disabled = true;
     btn.textContent = '只读回看';
@@ -2632,9 +2629,9 @@ function renderDiscipline(data) {
   const cfg = data.config || {};
   const policy = cfg.policy || { configured: false, targets: [], deviation_pp: null, drawdown_review_pct: null };
   const rules = (Array.isArray(data.discipline) ? data.discipline : []).filter(Boolean);
-  const devRules = rules.filter((r) => r.kind === 'deviation');
-  const ddRules = rules.filter((r) => r.kind === 'drawdown_review');
-  const others = rules.filter((r) => r.kind !== 'deviation' && r.kind !== 'drawdown_review');
+  const devRules = rules.filter((r) => r.kind === 'deviation' || (r.kind === 'rebalance' && r.scope === 'targets') || (r.kind === 'rebalance_review' && r.scope === 'targets'));
+  const ddRules = rules.filter((r) => r.kind === 'drawdown_review' || r.kind === 'drawdown' || (r.kind === 'rebalance' && r.scope === 'drawdown') || (r.kind === 'rebalance_review' && r.scope === 'drawdown'));
+  const others = rules.filter((r) => !devRules.includes(r) && !ddRules.includes(r));
   setMeta('disciplineMeta', policy.configured ? '用户自设规则 · 共 ' + rules.length + ' 项 · 仅事实与规则状态' : '未配置用户规则 · 仅展示事实读数');
   const nodes = [];
   const pInfo = proxyProxyInfo(data);
@@ -3025,6 +3022,11 @@ function renderWriteMode() {
   if (state.historyReadonly) return;
   const w = state.write;
   const canWrite = w.writable === true && ['local', 'trusted_proxy'].includes(w.policy);
+  const edit = $('editFundsBtn');
+  const showEdit = canWrite && !state.historyReadonly;
+  edit.disabled = !showEdit;
+  edit.hidden = !showEdit;
+  edit.classList.toggle('hidden', !showEdit);
   if (w.policy === 'off') state.write.session = null;
   const badge = $('writeModeBadge');
   if (badge) {
@@ -3032,9 +3034,6 @@ function renderWriteMode() {
     badge.textContent = writeModeLabel();
     badge.dataset.policy = w.policy || 'unknown';
   }
-  $('editFundsBtn').disabled = !canWrite;
-  $('editFundsBtn').hidden = !canWrite;
-  $('editFundsBtn').classList.toggle('hidden', !canWrite || Boolean(state.historyReadonly));
   if (!canWrite) {
     state.write.session = null;
     const closing = document.querySelector('#fundEditDrawer:not(.hidden)');
@@ -3347,6 +3346,13 @@ function editorSummary() {
 }
 
 function editorDirty() { return !!fundEditor.snapshot && JSON.stringify(fundEditor.draft) !== fundEditor.snapshot; }
+
+function setEditorRevisionLabel(revision) {
+  const current = $('configRevisionLabel');
+  const label = `配置修订号：${revision}`;
+  if (current) { current.textContent = label; return; }
+  $('fundEditSummary')?.append(h('span', { class: 'lt-judge-method-id', id: 'configRevisionLabel' }, label));
+}
 
 function draftChanged() {
   if (!fundEditor.busy && fundEditor.open) {
@@ -3776,6 +3782,7 @@ async function saveFundEditor() {
     fundEditor.draft = response.config.funds.map((f) => ({ ...f }));
     fundEditor.snapshotBase = fundEditor.draft.map((f) => ({ ...f }));
     fundEditor.snapshot = JSON.stringify(fundEditor.draft);
+    setEditorRevisionLabel(fundEditor.revision);
     renderFundEditor();
     const freshText = '配置已保存，版本已更新为 ' + response.config_revision + '。刷新长期数据是独立操作，不会自动触发。';
     $('fundAuditBtn').style.display = 'none';
@@ -3810,8 +3817,10 @@ async function saveFundEditor() {
 function bindEvents() {
   $('historyReturn').addEventListener('click', leaveLongtermHistory);
   $('historyBtn').addEventListener('click', openLongtermHistory);
-  $('historyClose').addEventListener('click', closeLongtermHistory);
-  $('historyMask').addEventListener('click', closeLongtermHistory);
+  $('historyClose').addEventListener('click', () => { if (longtermHistory.atDay) { longtermHistory.compare = false; openLongtermHistory(); } else closeLongtermHistory(); });
+  $('historyDaysReturn').addEventListener('click', () => { if (!longtermHistory.compare) closeLongtermDays(); });
+  $('historyDaysMode').addEventListener('click', () => { longtermHistory.compare = !longtermHistory.compare; renderLongtermDays(); });
+  $('historyMask').addEventListener('click', () => { if (!longtermHistory.switching) closeLongtermHistory(); });
   $('refreshBtn').addEventListener('click', startRefresh);
   $('editFundsBtn').addEventListener('click', openFundEditor);
   $('fundEditClose').addEventListener('click', closeFundEditor);
@@ -3851,7 +3860,8 @@ function bindEvents() {
   window.addEventListener('resize', resizeProxy);
 }
 
-const longtermHistory = { open: false, selected: null, view: null, viewTimer: null, viewToken: 0, reading: false };
+const longtermHistory = { open: false, selected: null, view: null, viewTimer: null, viewToken: 0, reading: false,
+  days: [], atDay: null, compare: false, dayRecords: [], switching: false };
 
 function markLongtermHistoryView() {
   clearTimeout(longtermHistory.viewTimer);
@@ -3870,6 +3880,7 @@ function markLongtermHistoryView() {
 
 function closeLongtermHistory() {
   longtermHistory.open = false;
+  longtermHistory.viewToken += 1;
   clearTimeout(longtermHistory.viewTimer);
   longtermHistory.viewTimer = null;
   $('historyDrawer').classList.add('hidden');
@@ -3879,44 +3890,173 @@ function closeLongtermHistory() {
   $('historyBtn').focus();
 }
 
+function closeLongtermDays() {
+  closeLongtermHistory();
+  longtermHistory.viewToken += 1;
+  longtermHistory.atDay = null;
+  longtermHistory.compare = false;
+  longtermHistory.dayRecords = [];
+  longtermHistory.switching = false;
+  longtermHistory.reading = false;
+  $('historyDays').classList.add('hidden');
+  if (state.historyReadonly) {
+    $('historyCurrent').classList.remove('hidden');
+    $('historyButton')?.focus();
+  }
+}
+
+function renderLongtermDays() {
+  if (!longtermHistory.atDay || $('historyDays').classList.contains('hidden')) return;
+  $('historyDaysTitle').textContent = '持仓与原规则对照 · ' + longtermHistory.atDay;
+  $('historyDaysMode').textContent = longtermHistory.compare ? '收起不同口径' : '多日对照';
+  $('historyDaysMode').setAttribute('aria-pressed', String(longtermHistory.compare));
+  $('historyDaysMode').hidden = state.historyReadonly;
+  $('historyDaysReturn').hidden = !state.historyReadonly;
+  $('historyDaysReturn').disabled = !state.historyReadonly && longtermHistory.compare;
+  const body = $('historyDaysBody');
+  body.replaceChildren(h('p', { class: 'history-days-meta' }, '同一自然日可能保存了不同持仓、权重或规则；它们与真实估值日期不同，不能只因为归在同一天就当作相同口径。'));
+  body.append(h('div', { class: 'history-days-times' }, ...longtermHistory.days.map((day) =>
+    h('button', { type: 'button', class: 'wd-btn' + (day.day === longtermHistory.atDay ? ' is-active' : ''), 'aria-pressed': String(day.day === longtermHistory.atDay),
+      on: { click: () => openLongtermDays(day.day).catch((err) => { $('historyMessage').textContent = '日期读取失败：' + err.message + ' 当前读数未变。'; }) } },
+      day.day + ' · ' + day.snapshots.length + ' 份时点'))));
+  if (!longtermHistory.dayRecords.length) body.append(h('p', { class: 'history-days-empty', text: '无当日留档，不会用当前持仓补造。' }));
+  if (!longtermHistory.compare) {
+    body.append(h('div', { class: 'history-days-times' }, ...longtermHistory.dayRecords.map((item) =>
+      h('button', { type: 'button', class: 'wd-btn' + (item.id === longtermHistory.selected ? ' is-active' : ''), text: fDateTime(item.observed_at),
+        on: { click: () => { $('historyList').classList.remove('hidden'); openLongtermSnapshot(item.id).catch((err) => { $('historyMessage').textContent = '该日记录无法打开：' + err.message; }); } } },
+        ' · 版本 ' + String(item.id).slice(-4) + (item.context && item.context.refresh && item.context.refresh.outcome === 'partial' ? ' · 来源有缺口' : '')))));
+    return;
+  }
+  const wrap = h('div', { class: 'history-day-table' });
+  const table = h('table', null, h('thead', null, h('tr', null, ...['保存时点', '保存的到期日', '持仓与权重 · 原值', '估值 / 风险 · 保存口径', '来源与缺口'].map((label) => h('th', null, label)))));
+  const tbody = h('tbody');
+  table.append(tbody);
+  wrap.append(table);
+  body.append(wrap);
+  const token = ++longtermHistory.viewToken;
+  const compare = longtermHistory.compare;
+  Promise.allSettled(longtermHistory.dayRecords.map((item) =>
+    longtermApiRequest(API + '/history/' + encodeURIComponent(item.id), { method: 'GET' }, 30000).then((value) => {
+      if (token !== longtermHistory.viewToken || !compare) return;
+      const p = value.payload || {};
+      if (!['ready', 'empty_config'].includes(p.state) || !Array.isArray(p.funds)) throw new Error('历史结构无法读取');
+      const config = p.config || {};
+      const policy = config.policy || {};
+      const items = p.funds.map((f) => (f.code || '—') + ' ' + (f.name || '') + ' · ' + (isNum(f.weight_pct) ? fixed(f.weight_pct,2) + '%' : '权重未返回') + ' (' + (f.mapping_mode || f.status || '未返回') + ')');
+      const policyText = ['targets', 'deviation_pp', 'drawdown_review_pct', 'valuation_low_pct', 'valuation_high_pct', 'duplicate_exposure_review_pct', 'top1_review_pct', 'top3_review_pct'].filter((key) => policy[key] !== undefined && policy[key] !== null).map((key) => key + ': ' + JSON.stringify(policy[key]));
+      const thresholds = p.judgment && p.judgment.thresholds || {};
+      const judgment = p.judgment || {};
+      const trend = Array.isArray(p.risk?.portfolio_proxy?.series) ? p.risk.portfolio_proxy.series.slice(-1) : [];
+      const context = value.snapshot?.context || {};
+      const warnings = Array.isArray(p.warnings) ? p.warnings.map((w) => (typeof w === 'string' ? w : w.code || w.message || '')).filter(Boolean) : [];
+      const gaps = [context.market_cache?.stale ? '当时来源有缺口或沿用缓存' : '', context.refresh?.outcome === 'partial' ? '刷新部分失败' : '', ...warnings.slice(0, 2)];
+      tbody.append(h('tr', null,
+        h('td', null, fDateTime(value.snapshot.observed_at)),
+        h('td', null, p.as_of || '—'),
+        h('td', null, p.state === 'empty_config' ? '当时为空配置' : items.length ? items.join('；') : '当时基金列表为空', policyText.length ? h('small', null, '保存的规则：' + policyText.join('；')) : h('small', null, '未设自定规则；使用保存时的默认阈值')),
+        h('td', null, (judgment.valuation || []).map((row) => (row.index || row.index_code || '—') + '：' + [row.pe?.tier_label, row.pb?.tier_label].filter(Boolean).join('/') + ' → ' + (row.tier_label || '—')).join('；') || '无估值结果', h('small', null, trend.length ? '风险曲线末值 ' + JSON.stringify(trend[trend.length - 1]) : '保存时无可用代理风险曲线。'),
+          Object.keys(thresholds).length ? h('small', null, '当时生效阈值：' + Object.entries(thresholds).map(([k, v]) => k + '=' + (v?.value ?? '—') + (v?.source ? '(' + v.source + ')' : '')).join('，')) : ''),
+        h('td', null, gaps.filter(Boolean).join('；') || '无已知缺口；保留原档不作实时判断')));
+    })
+  )).then((results) => {
+    results.filter((r) => r.status === 'rejected').forEach((r) => {
+      if (token === longtermHistory.viewToken && compare) tbody.append(h('tr', null, h('td', null, '有一份原档未能读取，未用当前判断替代。'), h('td', null, String(r.reason?.message || '未知错误'))));
+    });
+  });
+}
+
+async function openLongtermDays(day) {
+  if (longtermHistory.switching || state.refreshing || pendingWrite.action || sessionPromise || fundEditor.open) return;
+  longtermHistory.atDay = day;
+  longtermHistory.switching = true;
+  $('historyDays').classList.remove('hidden');
+  $('historyCurrent').classList.toggle('hidden', !state.historyReadonly);
+  $('historyDrawer').classList.add('hidden');
+  $('historyMask').classList.add('hidden');
+  const token = ++longtermHistory.viewToken;
+  try {
+    const data = await longtermApiRequest(API + '/history/days/' + encodeURIComponent(day), { method: 'GET' }, 30000);
+    if (token !== longtermHistory.viewToken || data.day !== day) return;
+    if (!Array.isArray(data.snapshots)) throw new Error('日期读取失败或结构无法识别');
+    longtermHistory.dayRecords = data.snapshots;
+    longtermHistory.selected = (data.snapshots[0] || {}).id || '';
+  } catch (err) {
+    if (token === longtermHistory.viewToken) $('historyMessage').textContent = '日期读取失败：' + (err.message || '未知错误') + '；当前读数未变。';
+  } finally {
+    if (token === longtermHistory.viewToken) longtermHistory.switching = false;
+  }
+  if (token === longtermHistory.viewToken) { renderLongtermDays(); if (longtermHistory.dayRecords.length) longtermHistory.selected = longtermHistory.dayRecords[0].id; }
+}
+
 async function loadLongtermHistoryList() {
   $('historyList').replaceChildren();
   $('historyMessage').textContent = '正在读取本地记录…';
   try {
     const data = await longtermApiRequest(API + '/history', { method: 'GET' }, 15000);
     if (!Array.isArray(data.snapshots)) throw new Error('历史列表结构无法识别');
-    data.snapshots.forEach((entry) => {
+    if (!Array.isArray(data.days)) throw new Error('历史列表结构无法识别');
+    longtermHistory.days = data.days;
+    const snapshots = [];
+    data.days.forEach((group) => {
+      $('historyList').append(h('section', { class: 'history-day-group', dataset: { day: group.day } }, h('h4', null, group.day + ' · 留档时点'),
+        h('button', { type: 'button', class: 'wd-btn', text: '对照本日', on: { click: () => { openLongtermDays(group.day); } } })));
+      const day = $('historyList').lastChild;
+      group.snapshots.forEach((entry) => {
+      snapshots.push(entry);
       const context = entry.context || {};
       const btn = h('button', { type: 'button', class: 'history-item' + (entry.id === longtermHistory.selected ? ' is-active' : ''), dataset: { id: entry.id } },
         h('strong', null, fDateTime(entry.observed_at)),
         h('span', null, entry.identity?.[0] === 'config' ? '空配置快照' : '基金 ' + String(context.funds?.length || 0) + ' 只 · ' + (context.source === 'refresh' ? '刷新后留档' : '读取时留档')),
         h('span', null, ['cache_written', 'partial'].includes(context.refresh?.outcome) ? (context.refresh.outcome === 'partial' || context.market_cache?.stale || context.market_cache?.config_match === false ? '部分来源有缺口；按保存的原读数与提示查看' : '刷新完成后的结果') : '沿用已保存口径；不保证为最新'));
       btn.addEventListener('click', () => { if (!state.refreshing) openLongtermSnapshot(entry.id); });
-      $('historyList').append(btn);
+      day.append(btn);
+      });
     });
-    if (!data.snapshots.length) $('historyMessage').textContent = '本次运行还没有保存长期快照。成功读取总览或写入新缓存后，可在这里回看。';
-    else if (!longtermHistory.selected) $('historyMessage').textContent = '选择一条记录查看当时的持仓、规则与结论。';
+    if (!snapshots.length) {
+      const empty = h('div', { class: 'history-empty' },
+        h('strong', null, '暂时没有历史记录'),
+        h('p', null, '本次服务启动后尚未留档。成功读取长期台会自动保存；服务重启或缓存载入失败时，也可能暂时为空。'),
+        h('p', null, '仍打不开列表时，请把下方错误提示一起发给我。'));
+      $('historyList').append(empty);
+      $('historyMessage').textContent = '已查询本地历史，目前没有可回看的记录。当前读数不受影响。';
+    }
+    else if (!longtermHistory.selected) $('historyMessage').textContent = '按日期查看留档，或点「对照本日」比较当日的持仓与规则。';
   } catch (err) { $('historyMessage').textContent = '历史列表读取失败：' + (err.message || '未知错误') + '。当前读数不受影响。'; }
 }
 
 async function openLongtermHistory() {
+  if (longtermHistory.reading || longtermHistory.switching) return;
+  if (longtermHistory.open) { closeLongtermHistory(); return; }
   if (state.refreshing) { showToast('长期刷新进行中，完成后再打开历史快照。', 'info'); return; }
   if (pendingWrite.action || sessionPromise || fundEditor.open) { showToast('请先完成或关闭当前的持仓编辑、写入授权。', 'info'); return; }
+  if (longtermHistory.atDay && state.historyReadonly) { closeLongtermDays(); return; }
+  if (longtermHistory.view && longtermHistory.selected && $('historyList').children.length) {
+    longtermHistory.open = true;
+    $('historyDrawer').classList.remove('hidden');
+    $('historyDrawer').setAttribute('aria-hidden', 'false');
+    $('historyMask').classList.remove('hidden');
+    $('historyBtn').setAttribute('aria-expanded', 'true');
+    markLongtermHistoryView();
+    $('historyClose').focus();
+    return;
+  }
   clearTimeout(longtermHistory.viewTimer);
   longtermHistory.viewTimer = null;
   longtermHistory.open = true;
-  const token = longtermHistory.viewToken;
+  const token = ++longtermHistory.viewToken;
+  longtermHistory.reading = true;
   $('historyDrawer').classList.remove('hidden');
   $('historyDrawer').setAttribute('aria-hidden', 'false');
   $('historyMask').classList.remove('hidden');
   $('historyBtn').setAttribute('aria-expanded', 'true');
-  await loadLongtermHistoryList();
+  try { await loadLongtermHistoryList(); }
+  finally { if (token === longtermHistory.viewToken) longtermHistory.reading = false; }
   if (token !== longtermHistory.viewToken || state.historyReadonly || !longtermHistory.open) return;
   $('historyClose').focus();
 }
 
 async function openLongtermSnapshot(id) {
-  if (!longtermHistory.open || state.refreshing || pendingWrite.action || sessionPromise || fundEditor.open) return;
+  if (!longtermHistory.open && !longtermHistory.atDay || state.refreshing || pendingWrite.action || sessionPromise || fundEditor.open) return;
   longtermHistory.selected = id;
   if (state.historyReadonly) $('historyReturn').focus();
   $('historyMessage').textContent = '正在读取原始快照…';
@@ -3934,6 +4074,7 @@ async function openLongtermSnapshot(id) {
     vm.pending = null;
     state.historyReadonly = true;
     longtermHistory.open = false;
+    $('historyList').classList.add('hidden');
     longtermHistory.reading = false;
     hideToast();
     state.loading = false;
@@ -3963,6 +4104,7 @@ async function openLongtermSnapshot(id) {
       $('historyEdit').classList.remove('hidden');
     }
     markLongtermHistoryView();
+    renderLongtermDays();
   } catch (err) { $('historyMessage').textContent = '该快照无法读取：' + (err.message || '未知错误') + '。未替换当前持仓。'; }
   finally { if (token === longtermHistory.viewToken) longtermHistory.reading = false; }
 }
@@ -3973,6 +4115,10 @@ async function leaveLongtermHistory() {
   longtermHistory.viewToken += 1;
   longtermHistory.reading = false;
   longtermHistory.open = false;
+  longtermHistory.atDay = null;
+  longtermHistory.compare = false;
+  longtermHistory.dayRecords = [];
+  longtermHistory.switching = false;
   clearTimeout(longtermHistory.viewTimer);
   longtermHistory.viewTimer = null;
   longtermHistory.view = null;
@@ -3980,6 +4126,7 @@ async function leaveLongtermHistory() {
   $('historyCurrent').classList.add('hidden');
   $('historyEdit').classList.add('hidden');
   $('historyDrawer').classList.add('hidden');
+  $('historyDays').classList.add('hidden');
   $('historyDrawer').setAttribute('aria-hidden', 'true');
   $('historyMask').classList.add('hidden');
   $('historyBtn').setAttribute('aria-expanded', 'false');

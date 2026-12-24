@@ -78,6 +78,7 @@ python -m ingest.longterm_refresh
 | `python scripts/test_history.py` | 仅使用临时目录、合成数据，检查快照写入、幂等、只读索引和失败恢复 |
 | `python scripts/test_longterm.py` | 长期台后端只读测试（31 组，默认离线且 1 组真库样例按环境跳过；含配置校验、空配置、坏配置 422、权重／政策归一与可信映射指纹、缓存失配与沿用、刷新计划及失败保留、等权／目标偏离、估值降级、样本短／stale／覆盖不全、未知指数、判断支持与资金面呈现和合规扫描；`--live` 另加 1 组在线 F10 实测） |
 | `python scripts/test_longterm_editor.py` | 临时目录、合成缓存与桩源回归自动／手动指数、修订冲突、写策略与短期会话；自选接口共用桩上下文，不读写运行期资金配置或数据库 |
+| `python scripts/test_longterm_readonly.py` | 隔离只读站点与真实 Chromium：检查首读与轮询后隐藏编辑入口、禁用只读刷新、不创建抽屉且无横向溢出；不访问外网或运行期配置 |
 | `python scripts/test_history.py` | 隔离目录检查原样留档、幂等与摘要校验、变化追加、快照损坏与重启代的处理、失败不覆盖原记录 |
 | `python scripts/test_share_history.py` | 离线 `unittest` 验证重建时旧份额保留、静态优先、幂等与损坏中止；静态清单与旧库均为自建合成夹具，连副本也不读取真实库，不联网 |
 | `node scripts/test_longterm_reload.cjs` | Node 隔离回归刷新终态与页面重读的分别反馈、失败保留旧数据与草稿、阻止重读与误归因轮询失败 |
@@ -149,6 +150,7 @@ python -m ingest.longterm_refresh
   - **未知代码/元数据不可信**：只有 F10 缓存同时具备有效基金简称（非空且不是代码本身）与可信类型（非空且非 `unknown`）才采信其类型并尝试映射；缓存缺失、无有效简称或类型缺失（如无效代码 `999999`）一律按 `type="unknown"`、`status="degraded"`、`supported=false`、`mapping_mode=null` 处理（名称回退仅用于展示，权重进未识别、不参与聚合、不伪造），给 `METADATA_MISSING`；本地 `etf_basic` 参与回退时加 `METADATA_FALLBACK_LOCAL`（info），配置了 `index`/`index_code` 也忽略并加 `INDEX_OVERRIDE_IGNORED`。有有效简称的真实非指数基金（货币基金、主动基金）才走 `unsupported`（`FUND_TYPE_UNSUPPORTED`）。刷新时 F10 无有效简称/类型的元数据不写入缓存并记 `errors[eastmoney_f10_jbgk]`。
 - `policy`（可选，组合级用户自设规则）：`targets`（按指数代码或内置规范指数名的目标权重，归一化到合计 100%；未覆盖的持有指数偏离为 `not_evaluated`）、`deviation_pp`（偏离容忍度，正数，单位 pp）、`drawdown_review_pct`（回撤复核阈值，正数且 ≤100，单位 %）；判断支持另有 5 个可选阈值：`valuation_low_pct` / `valuation_high_pct`（估值分位偏低上界 / 偏高低下界，`0 ≤ v ≤ 100` 且 low < high，默认 30/70）、`duplicate_exposure_review_pct` / `top1_review_pct` / `top3_review_pct`（`0 < v ≤ 100`，默认 50/50/80）。五个判断阈值缺省或为 `null` 时按默认值生效并标 `source="default"`，显式合法值标 `source="policy"`；`targets`、`deviation_pp`、`drawdown_review_pct` 未设置时不生成默认规则。上述数值字段出现非法值（非数、布尔、越界、NaN/Infinity）→ HTTP 422。`policy.configured` 在 `targets` 非空或任一字段/判断阈值非 null 时为 `true`；`config.policy` 原样回显用户输入（未设置为 `null`，不注入默认值），判断生效值与来源只放在 `judgment.thresholds`。未配置的规则返回 `not_configured`。
 - **配置与编辑器约定（0.3.3）**：`version:1` 只是 schema；实际并发修订用单独的 `config_revision`（`cfg-v1:sha256`，由文件字节计算，相同草稿内容有稳定值；文件缺失与空文件也有各自的稳定标识）。保存必须带 `config_revision` 或 `If-Match`，两者同时给出但值不同、缺失或基于旧版本一律 409（`CONFIG_REVISION_REQUIRED` / `CONFIG_REVISION_CONFLICT`），不覆盖磁盘、不自动重写草稿。冲突先展示本地与最新配置的差异，可由用户核对后带新版本重试；无法自动合并的文本/结构改动可导出草稿、人工合并，不要求「重新取最新再盲存」。权限拒绝是 401/403，校验非法是 422，版本冲突不冒充权限错误。应用内锁只覆盖单进程单写者，不同时开放第二个 app 写实例。
+- **只读入口与保存反馈**：写策略未确认或 `off` 时隐藏并禁用编辑、禁用刷新；权限与回看先后结束不会让入口重新显露，后端写拒绝不变。保存只在配置响应完成后确认成功并就地更新修订标签，失败继续按既有逻辑处理授权或冲突。没有新增接口或配置迁移。`web/longterm.js` 的变动对应 `?v=0.4.0`。
 - **自动与手动参考指数分存**：`funds[]` 持久化只有用户显式字段；`index` / `index_code` 任一存在就是手动（指数基金按跟踪指数、主动基金按参考指数），改权重或移除相邻基金不能改写它。自动跟踪在 `GET /config.resolution[]` 中只读派生；选「恢复自动」才从该条删除两个显式键，主动基金恢复后会按原规则不参与指数聚合。自动派生即使与输入的旧字段字面相等也不会被保存；指数注册表 `indexes[]` 不混入用户配置。详见 API_CONTRACT §13.6。
 - 校验失败（JSON 语法错误、`code` 非 6 位、重复代码、`weight` 部分提供、`index` 冲突、`policy` 非法等）→ HTTP 422 中文原因；`funds` 为空或文件不存在 → HTTP 200 `state="empty_config"` 空态。
 - 编辑接口：`GET /api/longterm/config` 同时返回 `config_revision`、只读 `resolution`、`ETag`；`PUT /api/longterm/config` 在锁内重查修订号后原子写已通过校验的声明字段，保留合法 `policy`，清 overview 缓存；`GET /api/longterm/fund_lookup?code=` 查询 F10（上游失败 502，无有效名称/类型 404）；`GET /api/longterm/write_policy` 只下发策略、能力与请求头名称，`POST /api/longterm/write_session` 仅在可信代理配置有效时签发短期内存会话。详见 API_CONTRACT §13.6 与下文“写入权限与部署迁移”。
@@ -322,7 +324,7 @@ docker compose -f docker-compose.standalone.yml up -d
 - 同一个文件完整带齐 app / collector / caddy 三件套，Caddyfile 内联在 `configs.caddyfile.content` 里，无需额外文件；要求 Docker Compose ≥ 2.23。
 - 数据库落在 compose 文件同级的 `./data/`，配置在 `./config/`（要可写，`./config:/app/config` 不附加 `:ro`）；首次启动 entrypoint 会把镜像内的 `funds.example.json` 补齐到 `./config/`，按长期台页面空态用「编辑持仓」增加基金即可，不会自动创建 `funds.json`；同目录的 `.env` 不需复制进容器，Docker Compose 读取后按变量下发。
 - 变量：`SITE_ADDRESS`、`BASIC_AUTH_USER`、`BASIC_AUTH_PASSWORD`、`LONGTERM_*`、`ETF_TRUSTED_PROXY_*` 与 `deploy/.env.example` 同名同义；部署前查看[写入权限与部署迁移](#写入权限与部署迁移)。
-- 前端缓存：`web/longterm.html`、`web/index.html`、`web/glossary.html` 的静态资源统一带 `?v=0.3.3`；首页与 `/static/*` 是 `Cache-Control: no-cache, must-revalidate`（ETag 命中仍 304），页面不依赖 CDN。项目**没有前端构建链**，改过 `web/` 后把资源引用的版本串统一递增并发布/拉取新镜像；普通刷新即可生效，旧界面需确认镜像版本，不要只换 `latest` 标签而不拉新。
+- 前端缓存：`web/longterm.html`、`web/index.html`、`web/glossary.html` 的静态资源统一带 `?v=0.4.0`；首页与 `/static/*` 是 `Cache-Control: no-cache, must-revalidate`（ETag 命中仍 304），页面不依赖 CDN。项目**没有前端构建链**，改过 `web/` 后把资源引用的版本串统一递增并发布/拉取新镜像；普通刷新即可生效，旧界面需确认镜像版本，不要只换 `latest` 标签而不拉新。
 
 ## 已知问题与注意事项
 

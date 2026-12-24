@@ -167,9 +167,9 @@ def test_static() -> None:
     check("umask 077" in up_sh and "-lt 8" in up_sh and '"etf-dashboard"' in up_sh, "up.sh 以 umask 077 生成 .env 并校验弱口令")
     pages = {p: (ROOT / p).read_text(encoding="utf-8") for p in ("web/index.html", "web/glossary.html", "web/longterm.html")}
     versions = {p: set(re.findall(r"\?v=([0-9.]+)", text)) for p, text in pages.items()}
-    check(all(v == {"0.3.3"} for v in versions.values()) and "?v=0.3.3" in readme and "?v=0.3.1" not in readme,
-          "三页静态资源与 README 的查询串一致为 0.3.3")
-    check(pages["web/longterm.html"].count("/static/carried.js?v=0.3.3") == 1, "长期页 shared carried helper 只加载一次")
+    check(all(v == {"0.4.0"} for v in versions.values()) and "?v=0.4.0" in readme and "?v=0.3.3" not in readme,
+          "三页静态资源与 README 的查询串一致为 0.4.0")
+    check(pages["web/longterm.html"].count("/static/carried.js?v=0.4.0") == 1, "长期页 shared carried helper 只加载一次")
     check(":18880" in readme and ":8080" in readme, "README 同时写明 standalone 18880 与 deploy 8080")
     check("默认口令 `viewer / etf-dashboard`" not in readme and "默认口令 viewer / etf-dashboard" not in readme, "README 不再宣称存在默认口令")
     check("没有前端构建链" in readme and "改过 `web/` 后把资源引用" in readme and "29 组" not in readme, "README 说明无构建链现状且不保留旧测试计数")

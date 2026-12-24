@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>国家队 ETF 资金监测看板</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1014'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23F5D06F'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/styles.css?v=0.3.3">
+<link rel="stylesheet" href="/static/styles.css?v=0.4.0">
 </head>
 <body>
 
@@ -28,10 +28,10 @@
       <div class="fact fact-refresh" title="交易时段每个北京时间整分钟（:00）自动刷新；盘前 / 午休 / 收盘暂停，开盘自动恢复"><span class="fact-k">下次刷新</span><span class="fact-v" id="factRefresh">--:--</span></div>
     </div>
     <div class="topbar-tools">
-      <button type="button" class="btn-theme" id="historyBtn" aria-haspopup="dialog" aria-controls="historyDrawer" aria-expanded="false">历史快照</button>
-      <a class="btn-theme btn-help" id="longtermLink" href="/static/longterm.html?v=0.3.3" target="_blank" rel="noopener" title="长期持有参考台：持仓穿透、估值回撤、阶段资金面与自设规则">长期持有</a>
+      <button type="button" class="btn-theme" id="historyBtn" aria-haspopup="dialog" aria-controls="historyDrawer" aria-expanded="false">历史回看</button>
+      <a class="btn-theme btn-help" id="longtermLink" href="/static/longterm.html?v=0.4.0" target="_blank" rel="noopener" title="长期持有参考台：持仓穿透、估值回撤、阶段资金面与自设规则">长期持有</a>
       <button type="button" class="btn-theme" id="watchBtn" title="管理跟踪的 ETF 名单">自选管理</button>
-    <a class="btn-theme btn-help" id="helpLink" href="/static/glossary.html?v=0.3.3" target="_blank" rel="noopener" title="状态与名词解释">面板说明</a>
+    <a class="btn-theme btn-help" id="helpLink" href="/static/glossary.html?v=0.4.0" target="_blank" rel="noopener" title="状态与名词解释">面板说明</a>
       <button type="button" class="btn-theme" id="themeToggle" title="切换深浅色主题">
         <span id="themeLabel">跟随系统</span>
       </button>
@@ -53,6 +53,13 @@
   <span id="historyCurrentText"></span>
   <button type="button" class="btn-theme" id="historyReturn">返回当前看板</button>
 </div>
+<section class="history-days panel hidden" id="historyDays" aria-labelledby="historyDaysTitle">
+  <div class="panel-head history-days-head">
+    <h2 id="historyDaysTitle">本次运行的历史记录</h2>
+    <div class="history-days-tools"><button type="button" class="wd-btn" id="historyDaysMode" aria-pressed="false">多日对照</button><button type="button" class="wd-btn wd-btn-accent" id="historyDaysReturn" hidden>返回当前看板</button></div>
+  </div>
+  <div class="wd-body history-days-body" id="historyDaysBody"></div>
+</section>
 
 <main class="wrap">
 
@@ -212,15 +219,15 @@
 <aside class="watch-drawer history-drawer hidden" id="historyDrawer" aria-hidden="true" aria-label="历史行情快照" role="dialog">
   <header class="wd-head">
     <div>
-      <h3>行情快照</h3>
-      <p class="wd-sub">程序本次运行期间保存的记录。回看保留当时行情与复盘，不重新计算，不改变当前数据或自选。</p>
+      <h3>历史回看</h3>
+      <p class="wd-sub">程序本次运行期间保存的记录。按日期查看每当日的时点快照，或选择多日对照同一口径。</p>
     </div>
     <button type="button" class="wd-close" id="historyClose" aria-label="关闭历史快照">×</button>
   </header>
   <div class="wd-body">
-    <div class="history-note">仅在成功获取数据后保存；业务结果未变不重复记录。停服、重启或容器重建后不承诺保留旧运行的历史。</div>
-    <div class="wd-msg" id="history-message" role="status"></div>
-    <div class="history-list" id="historyList"></div>
+    <div class="history-note">成功读取后留档；同一天的变化保留，未变化不重复记录。这里只读，不启动刷新；停服、重启或容器重建后不承诺保留旧运行的历史。</div>
+    <div class="wd-msg" id="history-message" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div class="history-list" id="historyList" aria-label="按日期分组的历史"></div>
   </div>
 </aside>
 <aside class="watch-drawer hidden" id="watchDrawer" aria-hidden="true" aria-label="自选管理">
@@ -260,7 +267,7 @@
 </aside>
 
 <script src="/static/vendor/echarts.min.js"></script>
-<script src="/static/theme.js?v=0.3.3"></script>
-<script type="module" src="/static/app.js?v=0.3.3"></script>
+<script src="/static/theme.js?v=0.4.0"></script>
+<script type="module" src="/static/app.js?v=0.4.0"></script>
 </body>
 </html>

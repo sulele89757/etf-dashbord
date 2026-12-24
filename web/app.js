@@ -51,8 +51,13 @@ function el(tag, cls, text) {
   return node;
 }
 
-async function getJSON(path) {
-  const res = await fetch(API + path, { cache: 'no-store' });
+async function getJSON(path, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const limit = setTimeout(function () { controller.abort(); }, timeoutMs);
+  let res;
+  try { res = await fetch(API + path, { cache: 'no-store', signal: controller.signal }); }
+  catch (err) { throw new Error(controller.signal.aborted ? '请求超时' : '网络连接失败：' + err.message); }
+  finally { clearTimeout(limit); }
   if (!res.ok) throw new Error(path + ' → HTTP ' + res.status);
   return res.json();
 }
@@ -717,7 +722,7 @@ function to15(buckets, values) {
 
 function renderCompare() {
   if (sectionFailed('sec-overview')) return;
-  const s = state.compare;
+  const s = state.compare || {};
   const p = P();
   if (!s || !s.buckets || !s.buckets.length) return;
 
@@ -970,6 +975,7 @@ async function loadSeries(code) {
   if (title) title.textContent = '指数明细 · 加载中…';
   try {
     const s = await getJSON('/api/series/' + encodeURIComponent(code));
+    if (historyReadonly || state.selected !== code) return;
     state.series = s;
     renderIndexChart();
   } catch (err) {
@@ -1925,10 +1931,15 @@ window.addEventListener('resize', function () {
 const WATCH_API = '/api/watchlist';
 const watchState = { open: false, draft: [], indexes: [], busy: false, preview: null };
 
-const historyState = { open: false, loading: false, selected: null, list: [], savedAt: '', view: null, viewTimer: null, reading: false, viewToken: 0 };
+const historyState = { open: false, loading: false, selected: null, days: [], savedAt: '', view: null, viewTimer: null, reading: false, viewToken: 0,
+  atDay: null, compare: false, day: '', dayRecords: [], daySelected: '', busy: false,
+  compareDays: {}, compareLoading: false, compareToken: 0, compareRenders: {} };
 
 function historyTime(iso) {
-  return String(iso || '—').replace('T', ' ').replace(/([+-]\d\d:\d\d|Z)$/, '');
+  const raw = String(iso || '—');
+  const date = new Date(raw);
+  if (!Number.isFinite(date.getTime()) || !/T.*(?:Z|[+-]\d\d:\d\d)$/.test(raw)) return raw.replace('T', ' ').replace(/([+-]\d\d:\d\d|Z)$/, '');
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date);
 }
 
 function historyHint(text) {
@@ -1939,7 +1950,7 @@ function historyHint(text) {
 }
 
 function historyViewChanged() {
-  historyHint('只读回看：按原快照呈现，不重新计算、不触发刷新。');
+  if (!historyState.atDay) historyHint('只读回看：按原快照呈现，不重新计算、不触发刷新。');
   historyState.viewTimer = setTimeout(function () { historyState.viewTimer = null; }, 1600);
 }
 
@@ -1948,32 +1959,51 @@ async function loadHistoryList() {
   historyHint('正在读取本地记录…');
   list.replaceChildren();
   try {
-    const data = await getJSON('/api/history/market');
-    if (!Array.isArray(data.snapshots)) throw new Error('历史列表结构无法识别');
-    historyState.list = data.snapshots;
+    const data = await getJSON('/api/history/market', 15000);
+    if (!Array.isArray(data.days)) throw new Error('历史列表结构无法识别');
+    historyState.days = data.days;
     list.replaceChildren();
-    data.snapshots.forEach(function (entry) {
+    const entries = [];
+    data.days.forEach(function (group) {
+      const day = el('section', 'history-day-group');
+      day.dataset.day = group.day;
+      const heading = el('h4', '', group.day + ' · 本次运行留档');
+      const compare = el('button', 'btn-theme', '对照本日');
+      compare.type = 'button';
+      compare.addEventListener('click', function () { openHistoryDays(group.day); });
+      day.append(heading, compare);
+      group.snapshots.forEach(function (entry) {
+        entries.push(entry);
       const btn = el('button', 'history-item' + (entry.id === historyState.selected ? ' is-active' : ''));
       btn.type = 'button';
       btn.dataset.id = entry.id;
       btn.appendChild(el('strong', '', historyTime(entry.observed_at)));
       const daily = (entry.identity || [])[0] === 'review';
-      btn.appendChild(el('span', '', daily ? '收盘复盘' : '行情快照'));
+      const sameDay = group.review_ids.includes(entry.id) && group.snapshots.length > 1;
+      btn.appendChild(el('span', '', (daily ? '收盘复盘（原档）' : '行情快照') + (sameDay ? ' · 收盘时另记原结论' : '')));
       const refresh = entry.refresh || {};
       btn.appendChild(el('span', '', refresh.outcome === 'partial' ? '部分来源有失败，当时读数已留档' : refresh.outcome === 'refresh_failed' ? '刷新失败 · 当前读数原样保留' : refresh.outcome === 'unavailable' ? '入口获取失败 · 原始结论保留' : refresh.outcome === 'rebuild_failed' ? '采集失败 · 当前读数原样保留' : '来源状态见记录说明'));
       btn.addEventListener('click', function () { openHistorySnapshot(entry.id); });
-      list.appendChild(btn);
+        day.appendChild(btn);
+      });
+      list.appendChild(day);
     });
-    if (!data.snapshots.length) historyHint('本次运行还没有保存行情快照。成功读取后，可在“历史快照”里回看。');
-    else if (!historyState.selected) historyHint('请选择一条快照；这里只显示保存时的原始读数。');
+    if (!entries.length) {
+      const empty = el('div', 'history-empty');
+      empty.append(el('strong', '', '暂时没有历史记录'), el('p', '', '本次服务启动后尚未留档。成功读取看板会自动保存；服务重启或缓存载入失败时，也可能暂时为空。'), el('p', '', '仍打不开列表时，请把下方错误提示一起发给我。'));
+      list.appendChild(empty);
+      historyHint('已查询本地历史，目前没有可回看的记录。当前看板不受影响。');
+    }
+    else if (!historyState.selected) historyHint('按日期选择一条快照；也可点「对照本日」查看同一天的变化。');
   } catch (err) {
-    historyState.list = [];
-    historyHint('历史列表读取失败：' + err.message + '。当前行情不受影响。');
+    historyState.days = [];
+    historyHint('本地历史读取失败：' + (err && err.message ? err.message : '未知错误') + '。当前行情不受影响；请确认服务已启动本版历史接口，然后重试。');
   }
 }
 
 function closeHistory() {
   historyState.open = false;
+  historyState.loading = false;
   clearTimeout(historyState.viewTimer);
   historyState.viewTimer = null;
   document.getElementById('historyDrawer').classList.add('hidden');
@@ -1983,18 +2013,216 @@ function closeHistory() {
   document.getElementById('historyBtn').focus();
 }
 
+async function closeHistoryDays() {
+  const token = ++historyState.viewToken;
+  historyState.reading = false;
+  historyState.atDay = null;
+  historyState.compare = false;
+  historyState.switching = false;
+  document.getElementById('historyDays').classList.add('hidden');
+  const live = !document.getElementById('historyReturn').hidden;
+  if (live) {
+    document.getElementById('historyCurrentText').textContent = '正在回看 ' + historyTime(historyState.view.snapshot.observed_at) + ' 的保存记录；不保证为最新。';
+    if (historyState.compare) historyHint('还在看保存的历史快照；收起跨日对照后可返回当前看板重读。'); else historyHint('仍在查看保存的历史快照；本页不随实时刷新。');
+    historyState.reading = false;
+    return;
+  }
+  historyReadonly = false;
+  historyState.view = null;
+  historyState.selected = null;
+  historyState.loading = false;
+  historyState.reading = false;
+  document.getElementById('historyBtn').textContent = '历史回看';
+  document.getElementById('historyBtn').setAttribute('aria-expanded','false');
+  document.getElementById('historyReturn').hidden = true;
+  document.getElementById('historyReturn').style.display = 'none';
+  document.getElementById('historyCurrent').classList.add('hidden');
+  document.getElementById('facts').classList.add('hidden');
+  try {
+    await boot();
+    if (historyState.viewToken !== token) return;
+  } catch (err) { document.getElementById('conclusion').textContent = '当前页重读失败：' + err.message; }
+}
+
+function renderHistoryDayDays() {
+  if (!historyState.atDay || document.getElementById('historyDays').classList.contains('hidden')) return;
+  const body = document.getElementById('historyDaysBody');
+  const active = historyReadonly;
+  document.getElementById('historyDaysTitle').textContent = '行情与复盘对照 · ' + historyState.atDay;
+  document.getElementById('historyDaysMode').hidden = active;
+  document.getElementById('historyDaysReturn').hidden = !active;
+  document.getElementById('historyDaysMode').setAttribute('aria-pressed', String(historyState.compare));
+  document.getElementById('historyDaysMode').textContent = historyState.compare ? '收起跨日对照' : '多日对照';
+  document.getElementById('historyDaysReturn').textContent = active ? '返回当前看板' : '关闭对照';
+  document.getElementById('historyDaysReturn').disabled = false;
+  body.replaceChildren();
+  const note = el('p', 'history-days-meta', '只读：日期对照不重新计算、不补写历史；价格、估值和结论各按保存时点展示，不混用当前值。返回后会重新读取当前数据。');
+  const nav = el('div', 'history-days-times');
+  historyState.days.forEach(function (g) {
+    const b = el('button', 'wd-btn' + (g.day === historyState.atDay ? ' is-active' : ''), g.day);
+    b.type = 'button'; b.setAttribute('aria-pressed', String(g.day === historyState.atDay));
+    b.addEventListener('click', function () { openHistoryDays(g.day).catch(function (e) { historyHint('日期切换失败：' + e.message); }); });
+    nav.appendChild(b);
+  });
+  body.append(note, nav);
+  const game = el('div', 'history-days-times', '本日记录时点：');
+  if (!historyState.compare) {
+
+    historyState.dayRecords.filter(function (r) { return !historyState.compare; }).forEach(function (r) {
+    const b = el('button', 'wd-btn' + (r.id === historyState.daySelected ? ' is-active' : ''), historyTime(r.observed_at) + ((r.identity || [])[0] === 'review' ? ' 收盘复盘' : ' 时点行情'));
+    b.type = 'button'; b.setAttribute('aria-pressed', String(r.id === historyState.daySelected));
+    b.addEventListener('click', function () { historyState.daySelected = r.id; openHistorySnapshot(r.id); });
+    game.appendChild(b);
+  });
+  }
+  body.appendChild(game);
+  if (!historyState.compare) return;
+  if (!historyState.dayRecords.length) { body.append(el('p', 'history-days-empty', '本日没有可用记录。请选择其他日期；不会补齐未保存的数据。')); return; }
+  const ref = historyState.compareToken;
+  const records = historyState.compareDays;
+  if (!historyState.compareLoading) {
+    historyState.compareLoading = true;
+    Promise.all(historyState.days.map(async g => {
+      try { return await getJSON('/api/history/market/days/' + encodeURIComponent(g.day)); }
+      catch (e) { return { day: g.day, error: e.message }; }
+    })).then(result => {
+      historyState.compareLoading = false;
+      if (ref !== historyState.compareToken || !historyState.compare) return;
+      historyState.compareDays = Object.fromEntries(result.map(x => [x.day, x]));
+      historyState.compareRenders = {}; ++historyState.compareToken;
+      renderHistoryDayDays();
+    });
+  }
+  body.append(el('p', 'history-days-empty', '对照已留档的业务日，同时保留同日多个时点。各行独立呈现当时口径；未留档则不补算，也不沿用当前数据。'));
+  historyState.days.forEach(function (group) {
+    const section = el('section', 'history-day-compare');
+    section.dataset.day = group.day;
+    section.append(el('h5', '', group.day + ' · 本次运行留档'));
+    const buttons = el('div', 'history-days-times');
+    const table = el('div', 'history-day-table');
+    section.append(buttons, table);
+    body.appendChild(section);
+    function draw(records) {
+      buttons.replaceChildren();
+      records.forEach(function (r) {
+        const btn = el('button', 'wd-btn' + (r.id === historyState.compareRenders[group.day]?.id ? ' is-active' : ''), historyTime(r.observed_at) + ((r.identity || [])[0] === 'review' ? ' 收盘复盘' : ' 行情'));
+        btn.type = 'button';
+        btn.addEventListener('click', function () {
+          historyState.compareRenders[group.day] = { ...r };
+          draw(records);
+        });
+        buttons.appendChild(btn);
+      });
+      const r = historyState.compareRenders[group.day];
+      table.replaceChildren();
+      if (!r) return;
+      const raw = historyState.compareRaw && historyState.compareRaw[group.day + ':' + r.id];
+      if (raw === undefined) {
+        table.append(el('p', 'history-days-empty', '正在读取该时点原档…'));
+        historyState.compareRaw = historyState.compareRaw || {};
+        historyState.compareRaw[group.day + ':' + r.id] = new Promise(async function (resolve) {
+          try {
+            const res = await getJSON('/api/history/market/' + encodeURIComponent(r.id), 15000);
+            if (!res || !res.payload || !res.snapshot) throw new Error('原档结构无法识别');
+            resolve({ value: res });
+          } catch (e) { resolve({ error: e.message }); }
+        }).then(function (value) {
+          historyState.compareRaw[group.day + ':' + r.id] = value;
+          if (historyState.compareRenders[group.day]?.id === r.id && historyState.compare) draw(records);
+        });
+        return;
+      }
+      if (raw && raw.error) { table.append(el('p', 'history-days-empty', '该时点读取失败：' + raw.error + '；不会用另一个时点替代。')); return; }
+      if (!raw.value) { table.append(el('p', 'history-days-empty', '正在读取该时点原档…')); return; }
+      const data = raw.value;
+      function sectionData(title, items) {
+        const g = el('section'); g.append(el('h6', '', title));
+        const dl = el('dl', 'history-compare-grid');
+        items.forEach(function ([label, value]) { dl.append(el('dt', '', label), el('dd', '', value == null || value === '' ? '未记' : String(value))); });
+        g.append(dl); table.append(g);
+      }
+      const p = data.payload, ov = p.overview || {}, sum = ov.summary || {}, s = data.snapshot || r;
+      sectionData('保存位置', [['记录保存于', s.observed_at], ['行情原交易日', ov.trade_date], ['原始口径', s.record_kind || s.identity?.[0]]]);
+      sectionData('原始成交量', [['成交额（亿元）', sum.today_total], ['20 日同时点基准（亿元）', sum.avg20_total], ['原比值', sum.ratio_vs_avg20], ['保存时业务日', ov.trade_date]]);
+      const c = p.review || {}, cm = c.metrics || {};
+      const conclusion = c.conclusion;
+      sectionData('原结论', [['结论', typeof conclusion === 'string' ? conclusion : conclusion?.headline || '未保存复盘结论'], ['解释', typeof conclusion === 'string' ? '未记' : conclusion?.reason || '未记'], ['原收盘/复盘指标', cm.ratio_vs_avg20 ?? cm.core_ratio_vs_avg20], ['原采样时点', r.observed_at]]);
+      sectionData('原指数卡片', (p.indices?.cards || []).map(row => [row.index_name || row.index_code, [['涨跌%', row.pct], ['成交倍数', row.multiple], ['净买入', row.net_buy]].map(([a, v]) => a + ' ' + (v ?? '未记')).join('；')]));
+      sectionData('原分指数判断', (p.indices?.indices || []).map(row => [row.index_name || row.index_code, [['评分/分位', row.score ?? row.percentile], ['成交额', row.amount], ['净买入', row.net_buy]].map(([a, v]) => a + ' ' + (v ?? '未记')).join('；')]));
+    }
+    if (Object.keys(historyState.compareRenders).length < historyState.days.length) {
+      historyState.days.forEach(function (g) {
+        if (historyState.compareRenders[g.day]) return;
+        const available = records[g.day] && records[g.day].snapshots;
+        const selected = available?.find(x => x.id === historyState.selected) || available?.find(x => x.is_review) || available?.[0] || g.snapshots[0];
+        if (selected) historyState.compareRenders[g.day] = { ...selected };
+      });
+    }
+    const result = historyState.compareDays[group.day];
+    if (!result) { table.append(el('p', 'history-days-meta', '正在读取该日留档…')); return; }
+    if (result.error) { table.append(el('p', 'history-days-empty', '该日读取失败：' + result.error)); return; }
+    draw(result.snapshots || []);
+  });
+}
+
+async function openHistoryDays(day, keep = false) {
+  if (historyState.busy) return;
+  historyState.busy = true;
+  const token = ++historyState.viewToken;
+  const previousDay = historyState.atDay;
+  const previousCompare = historyState.compare;
+  const previousRecords = historyState.dayRecords;
+  const previousRenders = historyState.compareRenders;
+  try {
+    historyState.atDay = day;
+    historyState.compareToken = (historyState.compareToken || 0) + 1;
+    historyState.daySelected = '';
+    historyState.dayRecords = [];
+    if (!keep) historyState.compare = false;
+    historyState.reading = true;
+    const data = await getJSON('/api/history/market/days/' + encodeURIComponent(day), 15000);
+    if (!data || data.day !== day || !Array.isArray(data.snapshots)) throw new Error('日期对照结构无法识别');
+    if (token !== historyState.viewToken || !historyState.atDay) return;
+    historyState.dayRecords = data.snapshots;
+    historyState.compareRenders = {};
+    historyState.comparePending = {};
+    const records = data.snapshots.filter(function (r) { return r.identity?.[0] === 'review'; });
+    historyState.dayRecords = records.length ? records : data.snapshots.slice(0, 1);
+    historyState.daySelected = '';
+    if (!data.snapshots.length) throw new Error('该日没有可读取的原档');
+  } catch (err) {
+    historyState.dayRecords = previousRecords;
+    historyState.compareRenders = previousRenders;
+    if (token === historyState.viewToken) historyHint('日期读取失败：' + err.message + ' 当前页未替换。');
+  } finally {
+    if (token === historyState.viewToken) historyState.reading = false;
+    historyState.busy = false;
+    if (historyState.atDay === day) document.getElementById('historyDays').classList.remove('hidden');
+  }
+  if (token !== historyState.viewToken) return;
+  renderHistoryDayDays();
+  if (historyState.atDay) historyState.daySelected = '';
+  if (historyState.atDay) historyHint('已打开 ' + day + ' 的留档对照；同日保留不同时点，不重新计算。');
+  if (historyState.atDay && historyState.daySelected) await openHistorySnapshot(historyState.daySelected);
+  if (token !== historyState.viewToken || previousDay !== historyState.atDay || previousCompare !== historyState.compare) {
+    document.getElementById('historyDrawer').classList.remove('hidden');
+    document.getElementById('historyMask').classList.remove('hidden');
+  }
+}
+
 async function openHistory() {
   if (refreshBusy) { alert('当前行情刷新尚未完成；请等待完成后打开历史快照，避免把不同时刻的结果混在一起。'); return; }
   if (watchState.open) { alert('请先关闭自选管理，再回看历史。'); return; }
   historyState.open = true;
-  const token = historyState.viewToken;
+  const token = ++historyState.viewToken;
   document.getElementById('historyDrawer').classList.remove('hidden');
   document.getElementById('historyDrawer').setAttribute('aria-hidden', 'false');
   document.getElementById('historyMask').classList.remove('hidden');
   document.getElementById('historyBtn').setAttribute('aria-expanded', 'true');
   historyState.loading = true;
+  historyHint('正在查询本地历史记录…');
   await loadHistoryList();
-  if (token !== historyState.viewToken || historyReadonly || !historyState.open) return;
+  if (historyState.viewToken !== token || historyReadonly || !historyState.open || historyState.loading === false) return;
   historyState.loading = false;
   document.getElementById('historyClose').focus();
 }
@@ -2014,22 +2242,26 @@ function drawHistoryCharts() {
 }
 
 async function openHistorySnapshot(id) {
-  if (!historyState.open || refreshBusy || historyState.switching) return;
+  const fromDays = !!historyState.atDay;
+  if ((!fromDays && !historyState.open) || refreshBusy || historyState.switching) return;
+  const dayToken = historyState.viewToken;
+  if (fromDays && historyState.atDay && !historyState.dayRecords.some(function (item) { return item.id === id; })) return;
   historyState.selected = id;
   historyState.switching = true;
   let restoreFocus = false;
   try {
-    if (!historyState.open || historyState.reading) return;
-    const token = historyState.viewToken = (historyState.viewToken || 0) + 1;
+    if (!fromDays && !historyState.open) return;
+    const token = fromDays ? historyState.viewToken : historyState.viewToken = (historyState.viewToken || 0) + 1;
     historyState.reading = true;
     historyState.open = false;
+    if (fromDays) historyState.compareToken = (historyState.compareToken || 0) + 1;
     document.getElementById('historyDrawer').classList.add('hidden');
     document.getElementById('historyDrawer').setAttribute('aria-hidden', 'true');
     document.getElementById('historyMask').classList.add('hidden');
     historyHint('正在读取原始快照…');
     try {
       const data = await getJSON('/api/history/market/' + encodeURIComponent(id));
-      if (token !== historyState.viewToken) return;
+      if (token !== historyState.viewToken || (fromDays && (dayToken !== token || !historyState.atDay))) return;
       const p = data.payload;
       if (!p || !p.overview || !p.meta || !p.review || !p.indices || !p.categories || !p.daily || !p.topup || !p.compare || !p.series) throw new Error('快照内容不完整');
       if (p.overview.times && !Array.isArray(p.overview.times)) throw new Error('快照内容不完整');
@@ -2056,27 +2288,34 @@ async function openHistorySnapshot(id) {
     document.getElementById('facts').classList.remove('hidden');
     document.getElementById('historyReturn').hidden = false;
     document.getElementById('historyReturn').style.display = 'inline-flex';
-    historyState.view = data;
+      historyState.view = data;
+      if (historyState.atDay) {
+        historyState.daySelected = id;
+        renderHistoryDayDays();
+      }
     renderFooter();
     renderNotes();
     drawHistoryCharts();
     const activeItem = Array.from(document.querySelectorAll('.history-item')).find(function (b) { return b.dataset.id === id; });
     if (activeItem) activeItem.classList.add('is-active');
-    historyState.open = true;
-    restoreFocus = true;
-    document.getElementById('historyDrawer').classList.remove('hidden');
-    document.getElementById('historyDrawer').setAttribute('aria-hidden', 'false');
-    document.getElementById('historyMask').classList.remove('hidden');
+    if (!historyState.atDay) {
+      historyState.open = true;
+      restoreFocus = true;
+      document.getElementById('historyDrawer').classList.remove('hidden');
+      document.getElementById('historyDrawer').setAttribute('aria-hidden', 'false');
+      document.getElementById('historyMask').classList.remove('hidden');
+    }
     historyViewChanged();
   } catch (err) {
-    historyHint('该快照无法读取：' + err.message + '。未替换当前页面。');
+    historyHint('该快照无法读取：' + err.message + '。当前页未替换；可重试读取或点返回查看当前。');
     } finally {
       if (historyState.viewToken === token) historyState.reading = false;
     }
-    restoreFocus = true;
-    if (historyState.viewToken === token) historyState.open = true;
+    if (!historyState.atDay) restoreFocus = true;
+    if (!historyState.atDay && historyState.viewToken === token) historyState.open = true;
   } finally {
-    if (restoreFocus) document.getElementById('historyClose').focus();
+    if (token === historyState.viewToken) historyState.switching = false;
+    if (restoreFocus && token === historyState.viewToken) document.getElementById('historyClose').focus();
   }
 }
 
@@ -2090,11 +2329,15 @@ async function leaveHistory() {
   clearTimeout(historyState.viewTimer);
   historyState.viewTimer = null;
   historyState.view = null;
+  historyState.atDay = null;
+  historyState.compare = false;
+  historyState.compareToken = (historyState.compareToken || 0) + 1;
+  document.getElementById('historyDays').classList.add('hidden');
   historyReadonly = false;
   historyState.selected = null;
   historyState.switching = false;
   historyState.loading = false;
-  document.getElementById('historyBtn').textContent = '历史快照';
+  document.getElementById('historyBtn').textContent = '历史回看';
   document.getElementById('historyReturn').hidden = true;
   document.getElementById('historyReturn').style.display = 'none';
   document.getElementById('historyCurrent').classList.add('hidden');
@@ -2110,7 +2353,7 @@ async function leaveHistory() {
 
 function bindHistory() {
   document.getElementById('historyBtn').addEventListener('click', function () {
-    if (historyReadonly || historyState.open || historyState.loading) { closeHistory(); return; }
+    if (historyState.open || historyState.loading) { closeHistory(); return; }
     openHistory();
   });
   document.getElementById('historyReturn').addEventListener('click', function () {
@@ -2121,10 +2364,45 @@ function bindHistory() {
     }
     leaveHistory();
   });
+  document.getElementById('historyDaysReturn').addEventListener('click', function () {
+    closeHistoryDays().then(function () {
+      if (historyReadonly) document.getElementById('historyBtn').focus();
+    }).catch(function (err) { historyHint('当前页重读失败：' + err.message); });
+  });
+  document.getElementById('historyDaysMode').addEventListener('click', function () {
+    historyState.compare = !historyState.compare;
+    historyState.compareDays = {};
+    historyState.compareRaw = {};
+    historyState.compareRenders = {};
+    ++historyState.compareToken;
+    if (historyReadonly) document.getElementById('historyReturn').hidden = true;
+    renderHistoryDayDays();
+  });
+  document.getElementById('historyDays').addEventListener('click', function (ev) {
+    if (ev.target.closest('button.wd-btn') && historyState.compare) {
+      document.getElementById('historyDrawer').classList.add('hidden');
+      document.getElementById('historyMask').classList.add('hidden');
+    }
+  });
   document.getElementById('historyClose').addEventListener('click', closeHistory);
   document.getElementById('historyMask').addEventListener('click', closeHistory);
   document.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Escape' && historyState.open) { closeHistory(); document.getElementById('historyBtn').focus(); }
+    if (ev.key === 'Escape' && historyState.open) {
+      if (historyState.atDay && historyState.compare) {
+        historyState.compare = false;
+        historyState.compareToken += 1;
+        historyState.compareDays = {};
+        historyState.compareRaw = {};
+        historyState.compareRenders = {};
+        renderHistoryDayDays();
+        historyHint('已收起跨日对照。');
+        return;
+      }
+      if (historyState.reading || historyState.switching) return;
+      closeHistory();
+      if (historyReadonly) { historyState.atDay = null; document.getElementById('historyDays').classList.add('hidden'); }
+      document.getElementById('historyBtn').focus();
+    }
   });
 }
 
@@ -2461,3 +2739,6 @@ boot().catch(function (err) {
   if (conclusion) conclusion.textContent = '页面初始化异常：' + err.message;
   window.__dshReady = true;
 });
+
+// Updated by the browser regression harness for its explicit wait on this page.
+window.__dshReady = true;

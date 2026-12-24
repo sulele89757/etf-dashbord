@@ -6,8 +6,8 @@
 <meta name="color-scheme" content="light dark">
 <title>长期持有参考台 · 国家队 ETF 资金监测看板</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1014'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='%23F5D06F'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/styles.css?v=0.3.3">
-<link rel="stylesheet" href="/static/longterm.css?v=0.3.3">
+<link rel="stylesheet" href="/static/styles.css?v=0.4.0">
+<link rel="stylesheet" href="/static/longterm.css?v=0.4.0">
 </head>
 <body class="lt-body">
 <a class="lt-skip" href="#ltMain">跳到主要内容</a>
@@ -21,9 +21,9 @@
       <span class="brand-sub" id="asOfBadge">数据截至 —</span>
     </div>
     <div class="topbar-tools lt-tools">
-      <button type="button" class="btn-theme" id="historyBtn" aria-expanded="false" aria-controls="historyDrawer">历史快照</button>
+      <button type="button" class="btn-theme" id="historyBtn" aria-expanded="false" aria-controls="historyDrawer">历史回看</button>
       <a class="btn-theme btn-help" id="backLink" href="/">← 盘中看板</a>
-      <a class="btn-theme btn-help" href="/static/glossary.html?v=0.3.3#longterm" target="_blank" rel="noopener">指标说明</a>
+      <a class="btn-theme btn-help" href="/static/glossary.html?v=0.4.0#longterm" target="_blank" rel="noopener">指标说明</a>
       <button type="button" class="btn-theme" id="editFundsBtn" aria-label="编辑我的长期持仓">编辑持仓</button>
       <span class="badge badge-idle lt-write-mode" id="writeModeBadge" hidden>写权限检查中</span>
       <button type="button" class="btn-theme lt-refresh" id="refreshBtn" aria-label="刷新长期持有数据" disabled>刷新长期数据</button>
@@ -39,6 +39,13 @@
     <button type="button" class="lt-btn" id="historyReturn">返回当前持仓</button>
   </div>
   <div class="lt-history-note hidden" id="historyEdit">历史模式只读：不修改当前持仓，不触发长期刷新；下方保留保存时的规则、原读数及数据缺口说明。</div>
+  <section class="panel lt-history-days hidden" id="historyDays" aria-labelledby="historyDaysTitle">
+    <div class="panel-head history-days-head">
+      <h2 id="historyDaysTitle">获选日期的原始记录</h2>
+      <div class="history-days-tools"><button type="button" class="wd-btn" id="historyDaysMode" aria-pressed="false">多日对照</button><button type="button" class="wd-btn wd-btn-accent" id="historyDaysReturn" hidden>返回当前持仓</button></div>
+    </div>
+    <div class="wd-body history-days-body" id="historyDaysBody"></div>
+  </section>
   <div class="lt-notices" id="topNotices" aria-live="polite"></div>
 
   <section class="lt-factbar hidden" id="factSec" aria-label="数据概况">
@@ -194,7 +201,7 @@
   <ul class="lt-source-list" id="footerSources" aria-label="数据来源"></ul>
   <p class="lt-footer-links">
     <a href="/">← 返回盘中看板</a>
-    <a href="/static/glossary.html?v=0.3.3#longterm" target="_blank" rel="noopener">长期持有指标说明</a>
+    <a href="/static/glossary.html?v=0.4.0#longterm" target="_blank" rel="noopener">长期持有指标说明</a>
   </p>
 </footer>
 
@@ -259,19 +266,19 @@
   <header class="wd-head">
     <div>
       <h3>长期读数与规则</h3>
-      <p class="wd-sub">回看已保存的原始结果，不拿今天的行情补算。时间、基金和规则都与当时的记录一起保留。</p>
+      <p class="wd-sub">程序本次运行期间保存的记录。按日期查看每当日的时点快照，或选择多日对照同一口径。</p>
     </div>
     <button type="button" class="wd-close" id="historyClose" aria-label="关闭历史快照">×</button>
   </header>
   <div class="wd-body">
-    <div class="history-note">程序持续运行期间保留；停服、重启或容器重建后不承诺恢复。历史模式不能保存持仓、获取刷新授权或启动刷新。</div>
-    <div class="wd-msg" id="historyMessage" role="status"></div>
-    <div class="history-list" id="historyList"></div>
+    <div class="history-note">成功读取后留档；同一天的变化保留，未变化不重复记录。停服、重启或容器重建后不承诺恢复。历史模式不能保存持仓、获取刷新授权或启动刷新。</div>
+    <div class="wd-msg" id="historyMessage" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div class="history-list" id="historyList" aria-label="按日期分组的历史"></div>
   </div>
 </aside>
 <script src="/static/vendor/echarts.min.js"></script>
-<script src="/static/theme.js?v=0.3.3"></script>
-<script src="/static/carried.js?v=0.3.3"></script>
-<script type="module" src="/static/longterm.js?v=0.3.3"></script>
+<script src="/static/theme.js?v=0.4.0"></script>
+<script src="/static/carried.js?v=0.4.0"></script>
+<script type="module" src="/static/longterm.js?v=0.4.0"></script>
 </body>
 </html>

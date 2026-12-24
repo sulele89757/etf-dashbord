@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from statistics import median
 
 from fastapi import Body, FastAPI, HTTPException, Request, Response
@@ -41,6 +41,8 @@ from server import longterm as longterm_mod  # noqa: E402
 from server import history as history_mod  # noqa: E402
 
 WEB_DIR = os.path.join(ROOT, "web")
+# 写入实际文件改动的版本；无哈希构建链，但每个资源 URL 与响应摘要绑定，发布后换版本即可换键。
+ASSET_REVISION = "v0.4.0"
 BACKTEST_PATH = os.path.join(ROOT, "quant", "backtest_result.json")
 TTL_SECONDS = 20
 logger = logging.getLogger(__name__)
@@ -428,12 +430,15 @@ def _record_market(payload: dict, *, source: str = "overview", refresh: dict | N
     """捕获完整快照失败时只记日志，不改变成功响应的状态码。"""
     try:
         history_mod.record("market", payload, context=_market_context(), source=source, refresh=refresh)
-    except (history_mod.HistoryError, OSError, ValueError, KeyError):
+    except Exception:
         logger.error("市场快照未保存，当前读取仍可用", exc_info=True)
 
 
-def _market_bundle(overview: dict | None = None) -> dict:
-    """独立读取一组同口径接口，不读取客户端传来的历史数据，也不在内部重试。"""
+def _market_bundle(overview: dict | None = None, *, record: bool = False) -> dict:
+    """独立读取一组同口径接口，不读取客户端传来的历史数据，也不在内部重试。
+
+    旧浏览器请求 /api/overview 仍可留下完整原档，但不在补充明细请求里递归捕获。
+    """
     overview = overview if overview is not None else api_overview()
     complete = bool(overview.get("times"))
     parts = {"overview": overview}
@@ -442,7 +447,8 @@ def _market_bundle(overview: dict | None = None) -> dict:
             for key, builder in (("meta", api_meta), ("compare", api_session_compare), ("indices", api_indices),
                                  ("topup", api_topup), ("daily", api_daily), ("categories", api_categories),
                                  ("review", api_review)):
-                parts[key] = builder()
+                args = (overview["trade_date"],) if key in ("review", "indices") else ()
+                parts[key] = builder(*args)
             parts["series"] = {}
             rows = parts["indices"].get("cards")
             if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) and isinstance(r.get("index_code"), str) and r["index_code"] for r in rows):
@@ -457,6 +463,10 @@ def _market_bundle(overview: dict | None = None) -> dict:
                 raise ValueError("分钟明细缺失")
             parts["meta"] = {**parts["meta"], "series_index_code": next((row["index_code"] for row in rows
                                                                        if row.get("alert_today")), rows[0]["index_code"])}
+            if record:
+                bundle = {"snapshot_ready": True, "trade_date": overview.get("trade_date"), **parts}
+                _record_market(bundle)
+            return parts
         except Exception:
             complete = False
             logger.exception("市场快照未保存：部分接口未成功")
@@ -472,6 +482,27 @@ def api_history_market(response: Response):
         raise HTTPException(status_code=503, detail=str(exc))
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+@app.get("/api/history/market/days/{day}")
+def api_history_market_day(day: str, response: Response):
+    """只读对照：同运行、同日保存的原始结果；不重算结论，也不补造业务日。"""
+    if len(day) != 10:
+        raise HTTPException(status_code=404, detail="该业务日本次运行没有可回看记录")
+    try:
+        date.fromisoformat(day)
+        group = next((g for g in history_mod.list_snapshots("market")["days"] if g["day"] == day), None)
+        if group is None:
+            raise HTTPException(status_code=404, detail="该业务日本次运行没有可回看记录")
+        items = [{**history_mod.load_snapshot("market", ref["id"])["snapshot"],
+                  "is_review": ref["id"] in group["review_ids"]}
+                 for ref in group["snapshots"]]
+    except history_mod.HistoryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="该业务日本次运行没有可回看记录")
+    response.headers["Cache-Control"] = "no-store"
+    return {"day": day, "snapshots": items}
 
 
 @app.get("/api/history/market/{snapshot_id}")
@@ -578,9 +609,7 @@ def api_overview(date: str | None = None):
         raise ValueError("总览缺少分钟序列")
     if date is None and value.get("times"):
         try:
-            bundle = _market_bundle(value)
-            if bundle.get("snapshot_ready") is True:
-                _record_market(bundle)
+            _market_bundle(value, record=True)
         except Exception:
             logger.exception("行情快照捕获失败，当前读数仍可用")
     return value
@@ -1387,8 +1416,7 @@ def api_watchlist_save(payload: dict = Body(...)):
         saved = watchlist_mod.save_watchlist(norm)
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=500, detail=f"保存名单失败：{exc}")
-    if ok:
-        _record_market(bundle, source="refresh", refresh={"outcome": outcome, "ok": ok, "cache_written": False})
+    # 保存仅更新名单；行情快照与留档统一由后台重建完成，不在请求线程调用未定义变量。
     started = _start_rebuild()
     return {
         "ok": True, "saved": len(saved), "rebuild_started": started,
@@ -1410,22 +1438,22 @@ def index_page():
     page = os.path.join(WEB_DIR, "index.html")
     if not os.path.exists(page):
         return JSONResponse({"message": "前端尚未构建", "api": "/api/meta"})
-    # 首页必须每次向源站校验，否则 CDN / 浏览器旧 HTML 会继续引用旧版 JS
-    return FileResponse(page, headers={"Cache-Control": "no-cache, must-revalidate"})
+    # 页面入口不能靠 ETag 304 或启发式缓存保留旧版脚本引用；版本用于静态资源的固定 URL。
+    return FileResponse(page, headers={"Cache-Control": "no-store"})
 
 
 if os.path.isdir(WEB_DIR):
-    class RevalidatingStaticFiles(StaticFiles):
-        """静态资源强制带条件请求回源校验（ETag / Last-Modified 可继续命中 304）。
-
-        前端没有构建哈希流水线；若不声明 Cache-Control，浏览器与 CDN 会按
-        Last-Modified 做启发式缓存，发版后普通刷新仍可能拿到旧 app.js。
-        """
+    class VersionedStaticFiles(StaticFiles):
+        """带当前接口版本与文件摘要的静态资源可长期缓存；无版本请求必须回源。"""
 
         async def get_response(self, path, scope):
-            """在 StaticFiles 原响应上追加 `Cache-Control: no-cache, must-revalidate`，使发版后普通刷新也能取到新静态资源。"""
             response = await super().get_response(path, scope)
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            version = scope.get("query_string", b"").decode("latin-1")
+            if (isinstance(response, FileResponse) and response.status_code == 200
+                    and response.headers.get("etag") and version == "v=" + ASSET_REVISION):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                response.headers["Cache-Control"] = "no-cache, must-revalidate"
             return response
 
-    app.mount("/static", RevalidatingStaticFiles(directory=WEB_DIR), name="static")
+    app.mount("/static", VersionedStaticFiles(directory=WEB_DIR), name="static")

@@ -14,3 +14,5 @@ data/longterm_market.json.tmp
 data/longterm_market.json.lock
 data/longterm_refresh_status.json
 data/*.lock
+# 双看板运行期间生成的本地快照（含持仓、规则和原始读数），不入库。
+data/history/

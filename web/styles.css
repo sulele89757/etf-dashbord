@@ -160,6 +160,9 @@ h1, h2, h3, p, figure { margin: 0; }
 .history-note { font-size: 12px; color: var(--muted); line-height: 1.75; padding: 8px 0; }
 .history-list { display: grid; gap: 8px; margin-top: 8px; }
 .history-item { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%; text-align: left; padding: 11px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel-alt); color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }
+.history-empty { padding: 12px 14px; border: 1px dashed var(--line); border-radius: 9px; font-size: 12px; line-height: 1.75; overflow-wrap: anywhere; }
+.history-empty strong { display: block; margin-bottom: 4px; color: var(--text); font-size: 13px; }
+.history-empty p { margin: 6px 0 0; }
 .history-item strong { color: var(--text); font-size: 13px; }
 .history-item:hover, .history-item.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
 .history-item:focus-visible, .history-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -1221,6 +1224,36 @@ html[data-theme="dark"] .warn::before { color: #F5D06F; }
   .cards { grid-template-columns: 1fr; }
 }
 
+.history-current { display:flex; align-items:center; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; padding:9px 20px; background:var(--accent-soft); border-bottom:1px solid var(--line); color:var(--text); font-size:12px; line-height:1.7; overflow-wrap:anywhere; }
+.history-days { margin:12px auto 0; max-width:1560px; }
+.history-days-head, .history-days-tools, .history-days-trigger, .history-days-times, .history-day-table { display:flex; align-items:center; flex-wrap:wrap; gap:7px 10px; }
+.history-days-head { justify-content:space-between; }
+.history-days-head h2 { margin:0; }
+.history-days-body { padding:0 16px 14px; }
+.history-days-trigger { width:100%; border:0; padding:6px 0; color:var(--text-2); background:none; cursor:pointer; text-align:left; font:inherit; }
+.history-days-trigger small { margin-left:auto; color:var(--muted); }
+.history-days-meta { margin:0; color:var(--muted); font-size:12px; line-height:1.8; overflow-wrap:anywhere; }
+.history-days-times { padding:4px 0 10px; }
+.history-days-times .wd-btn { font-variant-numeric:tabular-nums; }
+.history-days-times .wd-btn.is-active { border-color:var(--accent); color:var(--accent); }
+.history-day-table table { width:100%; min-width:560px; margin:0; border-collapse:separate; border-spacing:0; font-size:12px; }
+.history-day-table th, .history-day-table td { display:table-cell; padding:8px 10px; border-bottom:1px solid var(--line-soft); text-align:right; white-space:normal; overflow-wrap:anywhere; vertical-align:top; }
+.history-day-table :is(th,td):first-child { text-align:left; }
+.history-day-table th { color:var(--muted); font-weight:600; white-space:nowrap; }
+.history-day-table td { font-variant-numeric:tabular-nums; }
+.history-day-table td > small { display:block; color:var(--muted); }
+.history-days-empty { margin:8px 0; color:var(--muted); padding:12px; border:1px dashed var(--line); border-radius:8px; }
+.history-day-group { border-bottom:1px solid var(--line-soft); padding:8px 0; }
+.history-day-group:last-child { border-bottom:0; }
+.history-day-group h4 { margin:5px 0 4px; color:var(--text); font-size:13px; letter-spacing:.2px; }
+.history-day-group .history-item { margin:6px 0; }
+.history-item { flex:1 1 100%; width:100%; max-width:100%; }
+.history-item.is-active { border-color:var(--accent); }
+.history-empty { width:100%; margin-top:6px; padding:14px; border:1px dashed var(--line); border-radius:8px; overflow-wrap:anywhere; }
+.history-empty strong, .history-empty p { display:block; }
+.history-empty strong { color:var(--text); font-weight:650; }
+.history-empty p { margin:6px 0 0; color:var(--muted); line-height:1.8; }
+@media (max-width: 520px) { .history-days { margin:8px 10px 0; } .history-days-head { padding:10px 12px; } .history-days-body { padding:0 10px 10px; } }
 .topbar-tools { display: flex; align-items: center; gap: 8px; }
 
 .btn-help { text-decoration: none; display: inline-flex; align-items: center; }
